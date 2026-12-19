@@ -190,7 +190,7 @@ fn ordre(m: Value) {
             D.lock().unwrap().tour_mobile = true;
             crate::moteur::demander(json!({ "question": PHRASE_SHADOW, "mobile": true }));
         }
-        "ecran" => envoyer_ecran(1600, 72, false),
+        "ecran" => envoyer_ecran(3840, 92, false),
         "direct" => {
             let on = m["on"].as_bool().unwrap_or(false);
             D.lock().unwrap().direct_jusqua = if on { maintenant_ms() + 180_000 } else { 0 };
@@ -411,7 +411,7 @@ fn capturer(largeur: u32, qualite: u8) -> Result<String, String> {
     let img = m.capture_image().map_err(|e| e.to_string())?;
     let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(img.width(), img.height(), img.into_raw()).ok_or("capture vide")?);
     let l = largeur.min(img.width());
-    let img = if l < img.width() { img.resize(l, 100_000, image::imageops::FilterType::Triangle) } else { img };
+    let img = if l < img.width() { img.resize(l, 100_000, image::imageops::FilterType::Lanczos3) } else { img };
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg(&img, qualite))))
 }
 fn envoyer_ecran(largeur: u32, qualite: u8, direct: bool) {
@@ -439,7 +439,7 @@ fn boucle_direct() {
             break;
         }
         let t = maintenant_ms();
-        envoyer_ecran(1100, 55, true);
+        envoyer_ecran(3840, 80, true);
         std::thread::sleep(Duration::from_millis(900u64.saturating_sub(maintenant_ms() - t).max(150)));
     }
     D.lock().unwrap().direct_en_cours = false;

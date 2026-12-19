@@ -1,6 +1,6 @@
 [package]
 name = "hey-claude"
-version = "2.0.3"
+version = "2.0.4"
 edition = "2021"
 description = "Hey Claude : Claude Code au clavier et à la voix"
 
