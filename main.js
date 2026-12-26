@@ -196,7 +196,7 @@ function reglagesMoteur() {
     for (const k of Object.keys(st.enabledPlugins || {})) plugins[k] = /^pilote@/.test(k)
   } catch { /* réglages illisibles : on garde ceux de l'utilisateur */ }
   for (const k of ['econome@mes-plugins', 'econome@claude-barre', 'sculpteur@mes-plugins']) plugins[k] = false
-  return JSON.stringify({ enabledPlugins: plugins, modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'medium' } } })
+  return JSON.stringify({ enabledPlugins: plugins, modelSettings: { 'claude-sonnet-5-6': { effortLevel: 'medium' }, 'claude-opus-5-6': { effortLevel: 'medium' } } })
 }
 // trois niveaux, choisis instantanément (sans appel à un modèle) :
 //  Opus   : code, création ou réparation d'une appli / d'un site / d'un jeu, 3D ;

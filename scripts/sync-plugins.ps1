@@ -27,4 +27,7 @@ foreach ($p in 'econome', 'pilote') {
   $j = $j -replace '"version":\s*"[^"]*"', ('"version": "' + $version + '"')
   [IO.File]::WriteAllText((Resolve-Path $f), $j, (New-Object Text.UTF8Encoding $false))
 }
+# rien de personnel dans la copie publiee (depot public) ; s'arrete si quelque chose cloche
+node (Join-Path $PSScriptRoot 'nettoyer-plugins.mjs') (Resolve-Path $dst).Path $version
+if ($LASTEXITCODE -ne 0) { throw 'nettoyage des plugins : echec, ne pas publier' }
 Write-Host "plugins synchronisés (version $version)"

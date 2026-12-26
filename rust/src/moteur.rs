@@ -105,7 +105,7 @@ fn reglages_moteur() -> String {
     for k in ["econome@mes-plugins", "econome@claude-barre", "sculpteur@mes-plugins"] {
         plugins.insert(k.into(), json!(false));
     }
-    json!({ "enabledPlugins": plugins, "modelSettings": { "claude-sonnet-5-5": { "effortLevel": "medium" }, "claude-opus-5-5": { "effortLevel": "high" } } }).to_string()
+    json!({ "enabledPlugins": plugins, "modelSettings": { "claude-sonnet-5-6": { "effortLevel": "medium" }, "claude-opus-5-6": { "effortLevel": "high" } } }).to_string()
 }
 
 // trois niveaux, choisis instantanément (sans appel à un modèle) :

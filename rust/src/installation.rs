@@ -238,18 +238,36 @@ fn plugins(claude: &Path) {
         }
         // plugins venus d'un autre catalogue (ex. installés à la main) : on n'y touche pas
         let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
+        // liste impossible (Claude Code occupé…) : on ne note rien, nouvel essai au prochain démarrage
+        if !liste.ok {
+            noter(format!("plugins : liste impossible ({})", liste.err.chars().take(200).collect::<String>()));
+            return;
+        }
         if !liste.out.contains("@claude-barre") {
             conf_poser("pluginsVersion", json!(version));
             return;
         }
+        // copie neuve : les fichiers retirés d'une version à l'autre ne restent pas
+        for n in ["econome", "pilote"] {
+            let _ = std::fs::remove_dir_all(cible.join(n));
+        }
         copier_dossier(&source, &cible);
         let m = lancer(claude, &["plugin", "marketplace", "update", "claude-barre"], l);
         noter(format!("marketplace mise à jour : {}", if m.ok { "ok".into() } else { m.err.chars().take(200).collect::<String>() }));
+        let mut tout_ok = m.ok;
         for n in ["econome", "pilote"] {
+            // un plugin que l'utilisateur a retiré ne compte pas comme un échec
+            if !liste.out.contains(&format!("{}@claude-barre", n)) {
+                continue;
+            }
             let r = lancer(claude, &["plugin", "update", &format!("{}@claude-barre", n)], l);
-            noter(format!("plugin {} : {}", n, if r.ok { "mis à jour" } else { "échec" }));
+            noter(format!("plugin {} : {}", n, if r.ok { "mis à jour".into() } else { format!("échec {}", r.err.chars().take(200).collect::<String>()) }));
+            tout_ok &= r.ok;
         }
-        conf_poser("pluginsVersion", json!(version));
+        // un échec (réseau coupé, Claude Code occupé…) : nouvel essai au prochain démarrage de Hey Claude
+        if tout_ok {
+            conf_poser("pluginsVersion", json!(version));
+        }
         return;
     }
     let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
