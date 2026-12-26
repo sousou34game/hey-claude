@@ -1,6 +1,6 @@
 {
   "name": "econome",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "description": "Fait travailler Claude plus vite et sans rien oublier : contrôles automatiques après chaque modification, carnet de chantier par projet, ouvrier pour les tâches mécaniques, carte du code, compaction en fin de tour, effort choisi par message, mode design où toutes les économies se coupent, sonnette quand on a besoin de toi, fenêtre hors de VS Code avec le temps restant de chaque long travail, /eco score pour le temps réel.",
   "types": "./types/index.d.ts"
 }

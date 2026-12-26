@@ -222,7 +222,27 @@ fn copier_dossier(de: &Path, vers: &Path) {
     }
 }
 
-/// Plugins econome et pilote (livrés avec l'app), installés s'ils manquent, mis à jour à chaque nouvelle version.
+/// Catalogue de l'archive donnée à la main avant Hey Claude : un simple dossier, jamais mis à jour.
+const ANCIEN_CATALOGUE: &str = "mes-plugins";
+
+/// PC où les plugins sont écrits (dossier de développement présent) : là, `mes-plugins` est la source, on n'y touche pas.
+fn pc_de_developpement() -> bool {
+    accueil().join("claude-barre").join("scripts").join("sync-plugins.ps1").exists()
+}
+
+/// Réglages d'econome (/eco on, mesures) repris de l'ancien catalogue. Nom du fichier : id du plugin + début de son sha256.
+fn reprendre_reglages() {
+    let d = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| accueil().join(".claude")).join("plugins").join("store");
+    let (de, vers) = (d.join("econome_mes-plugins-d3cf9f0bdf49.json"), d.join("econome_claude-barre-3dc126afb296.json"));
+    if de.exists() && !vers.exists() {
+        let ok = std::fs::copy(&de, &vers).is_ok();
+        noter(format!("econome : réglages {}", if ok { "repris" } else { "non repris" }));
+    }
+}
+
+/// Plugins econome et pilote (livrés avec l'app) : installés s'ils manquent, mis à jour à chaque nouvelle version,
+/// et ceux de l'ancienne archive remplacés par ceux-ci. `pluginsVersion` n'est noté que si tout a réussi :
+/// sinon (réseau coupé, Claude Code occupé…), nouvel essai au prochain démarrage de Hey Claude.
 fn plugins(claude: &Path) {
     let source = ressource("plugins");
     if !source.exists() {
@@ -231,70 +251,65 @@ fn plugins(claude: &Path) {
     let version = env!("CARGO_PKG_VERSION");
     let cible = DONNEES.join("plugins");
     let installes = conf_bool("pluginsInstalles", false);
+    if installes && conf_str("pluginsVersion") == version {
+        return;
+    }
     let l = Duration::from_secs(180);
-    if installes {
-        if conf_str("pluginsVersion") == version {
-            return;
+    let court = |s: &Sortie| if s.err.trim().is_empty() { s.out.trim().chars().take(200).collect::<String>() } else { s.err.trim().chars().take(200).collect::<String>() };
+    let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
+    let ids: Option<Vec<String>> = serde_json::from_str::<Value>(&liste.out)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|v| v.iter().filter_map(|p| p["id"].as_str().map(String::from)).collect());
+    let (true, Some(ids)) = (liste.ok, ids) else {
+        noter(format!("plugins : liste impossible ({})", court(&liste)));
+        return;
+    };
+    let dev = pc_de_developpement();
+    let mut a_faire: Vec<(&str, bool, bool)> = Vec::new(); // nom, déjà chez nous, à retirer de l'ancien catalogue
+    for n in ["econome", "pilote"] {
+        let chez_nous = ids.contains(&format!("{}@claude-barre", n));
+        let ancien = !dev && ids.contains(&format!("{}@{}", n, ANCIEN_CATALOGUE));
+        let ailleurs = ids.iter().any(|i| i.starts_with(&format!("{}@", n)));
+        // ni chez nous ni dans l'ancien catalogue : installé seulement la première fois, et pas s'il vient d'ailleurs
+        // (après, son absence veut dire que l'utilisateur l'a retiré)
+        if chez_nous || ancien || (!installes && !ailleurs) {
+            a_faire.push((n, chez_nous, ancien));
         }
-        // plugins venus d'un autre catalogue (ex. installés à la main) : on n'y touche pas
-        let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
-        // liste impossible (Claude Code occupé…) : on ne note rien, nouvel essai au prochain démarrage
-        if !liste.ok {
-            noter(format!("plugins : liste impossible ({})", liste.err.chars().take(200).collect::<String>()));
-            return;
-        }
-        if !liste.out.contains("@claude-barre") {
-            conf_poser("pluginsVersion", json!(version));
-            return;
-        }
+    }
+    let mut tout_ok = true;
+    if !a_faire.is_empty() {
         // copie neuve : les fichiers retirés d'une version à l'autre ne restent pas
         for n in ["econome", "pilote"] {
             let _ = std::fs::remove_dir_all(cible.join(n));
         }
         copier_dossier(&source, &cible);
-        let m = lancer(claude, &["plugin", "marketplace", "update", "claude-barre"], l);
-        noter(format!("marketplace mise à jour : {}", if m.ok { "ok".into() } else { m.err.chars().take(200).collect::<String>() }));
-        let mut tout_ok = m.ok;
-        for n in ["econome", "pilote"] {
-            // un plugin que l'utilisateur a retiré ne compte pas comme un échec
-            if !liste.out.contains(&format!("{}@claude-barre", n)) {
-                continue;
+        let mut m = lancer(claude, &["plugin", "marketplace", "update", "claude-barre"], l);
+        if !m.ok {
+            m = lancer(claude, &["plugin", "marketplace", "add", &cible.to_string_lossy()], l);
+        }
+        noter(format!("catalogue des plugins : {}", if m.ok { "ok".into() } else { court(&m) }));
+        tout_ok = m.ok;
+        for (n, chez_nous, ancien) in a_faire {
+            let id = format!("{}@claude-barre", n);
+            if ancien && !chez_nous && n == "econome" {
+                reprendre_reglages();
             }
-            let r = lancer(claude, &["plugin", "update", &format!("{}@claude-barre", n)], l);
-            noter(format!("plugin {} : {}", n, if r.ok { "mis à jour".into() } else { format!("échec {}", r.err.chars().take(200).collect::<String>()) }));
+            let r = lancer(claude, &["plugin", if chez_nous { "update" } else { "install" }, &id], l);
+            noter(format!("plugin {} : {}", n, if r.ok { (if chez_nous { "mis à jour" } else { "installé" }).to_string() } else { format!("échec {}", court(&r)) }));
             tout_ok &= r.ok;
-        }
-        // un échec (réseau coupé, Claude Code occupé…) : nouvel essai au prochain démarrage de Hey Claude
-        if tout_ok {
-            conf_poser("pluginsVersion", json!(version));
-        }
-        return;
-    }
-    let liste = lancer(claude, &["plugin", "list", "--json"], Duration::from_secs(60));
-    if !liste.ok {
-        noter(format!("plugins : liste impossible ({})", liste.err.chars().take(200).collect::<String>()));
-        return;
-    }
-    let deja: Vec<String> = serde_json::from_str::<Value>(&liste.out)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|p| p["id"].as_str().map(|s| s.split('@').next().unwrap_or("").to_string()))
-        .collect();
-    let manquants: Vec<&str> = ["econome", "pilote"].into_iter().filter(|n| !deja.iter().any(|d| d == n)).collect();
-    if !manquants.is_empty() {
-        copier_dossier(&source, &cible);
-        let cible_s = cible.to_string_lossy().to_string();
-        let m = lancer(claude, &["plugin", "marketplace", "add", &cible_s], l);
-        noter(format!("marketplace : {}", if m.ok { "ok".into() } else { m.err.chars().take(300).collect::<String>() }));
-        for n in manquants {
-            let r = lancer(claude, &["plugin", "install", &format!("{}@claude-barre", n)], l);
-            noter(format!("plugin {} : {}", n, if r.ok { "installé".into() } else { r.err.chars().take(300).collect::<String>() }));
+            // l'ancien ne part qu'une fois le nouveau en place
+            if ancien && r.ok {
+                let u = lancer(claude, &["plugin", "uninstall", &format!("{}@{}", n, ANCIEN_CATALOGUE), "--keep-data"], l);
+                noter(format!("plugin {} de l'ancienne archive : {}", n, if u.ok { "retiré".into() } else { format!("échec {}", court(&u)) }));
+                tout_ok &= u.ok;
+            }
         }
     }
-    conf_poser("pluginsInstalles", json!(true));
-    conf_poser("pluginsVersion", json!(version));
+    if tout_ok {
+        conf_poser("pluginsInstalles", json!(true));
+        conf_poser("pluginsVersion", json!(version));
+    }
 }
 
 /// une demande arrive alors que le compte n'est pas connecté : la carte de connexion se remontre

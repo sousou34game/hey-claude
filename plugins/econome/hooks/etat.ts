@@ -4,7 +4,7 @@ import type { Page } from './page.ts'
 import type { Plage } from './reperes.ts'
 import type { Decision } from './decision.ts'
 export type $ = EngineInterface
-export const VERSION = '2.0.6'
+export const VERSION = '2.0.7'
 
 // délais et seuils que ECONOME_TEST=1 raccourcit
 export const R = {
