@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod distant;
+mod ia;
 mod installation;
 mod maj;
 mod moteur;

@@ -126,7 +126,7 @@ fn brancher() {
         let mut attente = 5000u64;
         let (b, role, cap) = {
             let d = D.lock().unwrap();
-            let cap = ["voix", "pieces", if d.whisper { "whisper" } else { "" }].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(",");
+            let cap = ["voix", "pieces", "ia", if d.whisper { "whisper" } else { "" }].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(",");
             (d.base.clone(), d.role.clone(), cap)
         };
         let url = format!("{}/agent?role={}&v={}&cap={}", b, role, urlencoding::encode(env!("CARGO_PKG_VERSION")), cap);
@@ -216,6 +216,13 @@ fn ordre(m: Value) {
             u["k"] = json!("usage");
             let _ = poster(&[u]);
         }
+        // applis du téléphone (Small Talk…) : Claude sans outil, voix, copie des progrès (ia.rs)
+        "ia" => crate::ia::repondre(m),
+        "ia-pret" => crate::ia::preparer(),
+        "ia-stop" => crate::ia::annuler(m["id"].as_str().unwrap_or("")),
+        "dire" => crate::ia::dire(&m),
+        "garder" => crate::ia::garder(&m),
+        "rendre" => crate::ia::rendre(&m),
         "maj" => {
             noter("mise à jour demandée depuis le téléphone");
             crate::maj::verifier_puis_installer();
@@ -636,6 +643,15 @@ fn poster(lot: &[Value]) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+/// envoi des réponses de ia.rs : une seule connexion gardée ouverte (une phrase = plusieurs petits envois)
+pub fn poster_ia(m: &Value) -> Result<(), String> {
+    static C: LazyLock<reqwest::blocking::Client> = LazyLock::new(|| client(Some(Duration::from_secs(60))));
+    let role = D.lock().unwrap().role.clone();
+    let corps = Value::Array(vec![m.clone()]).to_string();
+    let envoyer = || C.post(format!("{}/evt?role={}", base(), role)).header("authorization", auth()).header("content-type", "application/json").body(corps.clone()).send();
+    let r = envoyer().or_else(|_| envoyer()).map_err(|e| e.to_string())?;
+    if r.status().is_success() { Ok(()) } else { Err(r.status().to_string()) }
+}
 fn vider() {
     loop {
         let lot = std::mem::take(&mut D.lock().unwrap().file);
@@ -649,5 +665,27 @@ fn vider() {
             d.envoi = false;
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_agent {
+    use super::*;
+    /// vrai branchement à un relais local, sans fenêtre : RELAIS_URL et RELAIS_CODE, s'arrête après AGENT_S secondes
+    #[test]
+    #[ignore = "demande un relais local et Claude Code connecté"]
+    fn agent_local() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        *crate::installation::CLAUDE.lock().unwrap() = crate::installation::chercher_claude();
+        crate::installation::CONNECTE.store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut d = D.lock().unwrap();
+            d.actif = true;
+            d.base = std::env::var("RELAIS_URL").unwrap();
+            d.code = std::env::var("RELAIS_CODE").unwrap();
+            d.role = std::env::var("AGENT_ROLE").unwrap_or("shadow".into());
+        }
+        std::thread::spawn(brancher);
+        std::thread::sleep(Duration::from_secs(std::env::var("AGENT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(60)));
     }
 }

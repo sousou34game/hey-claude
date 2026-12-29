@@ -11,7 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 /// Claude Code trouvé (ou installé), et compte connecté.
-static CLAUDE: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+pub static CLAUDE: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 pub static CONNECTE: AtomicBool = AtomicBool::new(false);
 /// état affiché sur la page tant que tout n'est pas prêt
 static ETAT_CONNEXION: LazyLock<Mutex<Value>> = LazyLock::new(|| Mutex::new(json!({ "etat": "verification" })));

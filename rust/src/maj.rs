@@ -91,7 +91,7 @@ pub fn si_libre() {
         return;
     }
     let (occupe, derniere) = crate::moteur::etat_libre();
-    if occupe || maintenant_ms().saturating_sub(derniere) < 90_000 {
+    if occupe || crate::ia::occupe() || maintenant_ms().saturating_sub(derniere) < 90_000 {
         return;
     }
     noter("mise à jour automatique (Hey Claude libre)");
