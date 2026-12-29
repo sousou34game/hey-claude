@@ -55,7 +55,7 @@ fn derniere(c: &reqwest::blocking::Client, api: &str) -> Result<Option<(String, 
 }
 
 pub fn verifier() {
-    if cfg!(debug_assertions) || PRETE.lock().unwrap().is_some() {
+    if cfg!(debug_assertions) || std::env::var_os("HEY_CLAUDE_DONNEES").is_some() || PRETE.lock().unwrap().is_some() {
         return;
     }
     let r = (|| -> Result<(), String> {

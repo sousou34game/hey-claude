@@ -319,6 +319,18 @@ struct Dictee {
     attente: HashMap<u64, std::sync::mpsc::Sender<Value>>,
 }
 static DERNIERE_DICTEE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// le modèle est chargé et a déjà répondu
+static PRETE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VOIX_LE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn voix_servie() {
+    VOIX_LE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
+}
+/// Quelqu'un parle à la barre sur ce PC : le modèle reste chargé en mémoire (dictee.py libère la carte graphique après 60 s).
+/// Pour une dictée du téléphone, ou si le PC manque de mémoire, il s'en va au bout d'une minute.
+fn garder_dictee() -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    crate::fenetres::ECOUTE.load(SeqCst) || ((conf_bool("appel", false) || maintenant_ms().saturating_sub(VOIX_LE.load(SeqCst)) < 30 * 60_000) && memoire_libre() > 2 << 30)
+}
 static DICTEE: LazyLock<Mutex<Dictee>> = LazyLock::new(|| Mutex::new(Dictee { enfant: None, entree: None, n: 0, attente: HashMap::new() }));
 
 fn serveur_dictee(d: &mut Dictee) -> bool {
@@ -327,24 +339,25 @@ fn serveur_dictee(d: &mut Dictee) -> bool {
     }
     let Some(py) = PYTHON.clone() else { return false };
     let mut c = commande(&py);
-    c.arg(ressource("dictee.py")).env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.arg(ressource("dictee.py")).args(["--garde", "86400"]).env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let Ok(mut enfant) = c.spawn() else { return false };
     d.entree = enfant.stdin.take();
     let sortie = enfant.stdout.take().unwrap();
+    let pid = enfant.id();
     d.enfant = Some(enfant);
     DERNIERE_DICTEE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
-    // le modèle Whisper pèse ~2 Go : on le décharge dès qu'on ne dicte plus depuis 60 s
-    std::thread::spawn(|| loop {
+    std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(10));
         let mut d = DICTEE.lock().unwrap();
-        if d.enfant.is_none() {
+        if d.enfant.as_ref().map(|e| e.id()) != Some(pid) {
             break;
         }
-        if d.attente.is_empty() && maintenant_ms().saturating_sub(DERNIERE_DICTEE.load(std::sync::atomic::Ordering::SeqCst)) > 60_000 {
+        if !garder_dictee() && d.attente.is_empty() && maintenant_ms().saturating_sub(DERNIERE_DICTEE.load(std::sync::atomic::Ordering::SeqCst)) > 60_000 {
             if let Some(mut e) = d.enfant.take() {
                 let _ = e.kill();
             }
             d.entree = None;
+            PRETE.store(false, std::sync::atomic::Ordering::SeqCst);
             break;
         }
     });
@@ -352,6 +365,9 @@ fn serveur_dictee(d: &mut Dictee) -> bool {
         for l in BufReader::new(sortie).lines().map_while(Result::ok) {
             if let Ok(r) = serde_json::from_str::<Value>(&l) {
                 if let Some(id) = r["id"].as_u64() {
+                    if r["erreur"].is_null() {
+                        PRETE.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     if let Some(tx) = DICTEE.lock().unwrap().attente.remove(&id) {
                         let _ = tx.send(r);
                     }
@@ -359,6 +375,11 @@ fn serveur_dictee(d: &mut Dictee) -> bool {
             }
         }
         let mut d = DICTEE.lock().unwrap();
+        // un autre a déjà pris sa place : ne rien lui retirer
+        if d.enfant.as_ref().is_some_and(|e| e.id() != pid) {
+            return;
+        }
+        PRETE.store(false, std::sync::atomic::Ordering::SeqCst);
         d.entree = None;
         d.enfant = None;
         for (_, tx) in d.attente.drain() {
@@ -366,6 +387,72 @@ fn serveur_dictee(d: &mut Dictee) -> bool {
         }
     });
     true
+}
+
+/// Un fichier son → { texte } ou { erreur }. Supprime le fichier.
+pub fn reconnaitre(f: &std::path::Path) -> Result<Value, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let mut d = DICTEE.lock().unwrap();
+        if !serveur_dictee(&mut d) {
+            return Err("Python introuvable pour la dictée".into());
+        }
+        d.n += 1;
+        let n = d.n;
+        d.attente.insert(n, tx);
+        let ligne = format!("{}\n", json!({ "id": n, "fichier": f.to_string_lossy() }));
+        if let Some(e) = d.entree.as_mut() {
+            let _ = e.write_all(ligne.as_bytes());
+            let _ = e.flush();
+        }
+    }
+    let r = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(json!({ "erreur": "la dictée a pris trop de temps" }));
+    DERNIERE_DICTEE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::remove_file(f);
+    Ok(r)
+}
+
+/// Le micro de la barre (wav 16 kHz mono).
+pub fn transcrire(wav: &[u8]) -> Value {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !D.lock().unwrap().whisper {
+        return json!({ "erreur": "J’installe la reconnaissance vocale, une seule fois. Quelques minutes et c’est prêt." });
+    }
+    let f = std::env::temp_dir().join(format!("hey-claude-voix-{}-{}.wav", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    if let Err(e) = std::fs::write(&f, wav) {
+        return json!({ "erreur": e.to_string() });
+    }
+    reconnaitre(&f).unwrap_or_else(|e| json!({ "erreur": e }))
+}
+/// Le modèle se charge dès que la barre écoute. Ne rend la main que lorsqu'il est prêt (tout de suite s'il l'est déjà).
+pub fn prechauffer_dictee() {
+    static UN_SEUL: Mutex<()> = Mutex::new(());
+    let _seul = UN_SEUL.lock().unwrap_or_else(|e| e.into_inner());
+    if PRETE.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    static VERIFIE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !D.lock().unwrap().whisper {
+        if VERIFIE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        verifier_whisper();
+        if !D.lock().unwrap().whisper {
+            return;
+        }
+    }
+    // un court silence à comprendre : la réponse arrive quand tout est chargé
+    let (n, mut b) = (3200u32, Vec::from(*b"RIFF"));
+    b.extend((36 + n * 2).to_le_bytes());
+    b.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    b.extend(16000u32.to_le_bytes());
+    b.extend(32000u32.to_le_bytes());
+    b.extend(b"\x02\0\x10\0data");
+    b.extend((n * 2).to_le_bytes());
+    b.resize(b.len() + n as usize * 2, 0);
+    let t0 = maintenant_ms();
+    transcrire(&b);
+    noter(format!("voix : prête en {} s", (maintenant_ms() - t0) / 1000));
 }
 
 fn dicter(id: String) {
@@ -381,25 +468,7 @@ fn dicter(id: String) {
         let ext = if ct.contains("mp4") || ct.contains("m4a") || ct.contains("aac") { ".m4a" } else if ct.contains("ogg") { ".ogg" } else { ".webm" };
         let f = std::env::temp_dir().join(format!("hey-claude-dictee-{}{}", maintenant_ms(), ext));
         std::fs::write(&f, r.bytes().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let mut d = DICTEE.lock().unwrap();
-            if !serveur_dictee(&mut d) {
-                return Err("Python introuvable pour la dictée".into());
-            }
-            d.n += 1;
-            let n = d.n;
-            d.attente.insert(n, tx);
-            let ligne = format!("{}\n", json!({ "id": n, "fichier": f.to_string_lossy() }));
-            if let Some(e) = d.entree.as_mut() {
-                let _ = e.write_all(ligne.as_bytes());
-                let _ = e.flush();
-            }
-        }
-        let r = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(json!({ "erreur": "la dictée a pris trop de temps" }));
-        DERNIERE_DICTEE.store(maintenant_ms(), std::sync::atomic::Ordering::SeqCst);
-        let _ = std::fs::remove_file(&f);
-        Ok(r)
+        reconnaitre(&f)
     })();
     let r = res.unwrap_or_else(|e| json!({ "erreur": e }));
     noter(format!("dictée : {}", r["texte"].as_str().or(r["erreur"].as_str()).unwrap_or("").chars().take(80).collect::<String>()));
@@ -573,7 +642,7 @@ pub fn diffuser(m: &Value) {
         });
         return;
     }
-    if !KS.contains(&k) {
+    if !KS.contains(&k) || m["direct"] == true {
         return;
     }
     let mut x = m.clone();

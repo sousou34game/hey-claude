@@ -12,6 +12,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -42,6 +43,9 @@ public static class Pilote {
   [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern short GetKeyState(int vk);
 
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
@@ -90,22 +94,157 @@ public static class Pilote {
     // sécurité : sans requête pendant 6 h (session oubliée), il s'arrête seul
     var veille = new Thread(() => { for (;;) { Thread.Sleep(60000); if ((DateTime.Now - derniereRequete).TotalHours > 6) Environment.Exit(0); } });
     veille.IsBackground = true; veille.Start();
+    var menage = new Thread(() => { for (;;) { Thread.Sleep(5000); try { Cerveau.Menage(); var e = ecran; if (e != null && (DateTime.Now - derniereCalme).TotalSeconds > 20) e.Veiller(false); } catch { } } });
+    menage.IsBackground = true; menage.Start();
     for (;;) {
       System.Net.Sockets.TcpClient c;
       try { c = l.AcceptTcpClient(); } catch { continue; }
+      string corps;
+      try { c.NoDelay = true; corps = LireRequete(c.GetStream()); } catch { try { c.Close(); } catch { } continue; }
+      derniereRequete = DateTime.Now;
+      var args = corps.Replace("\r", "").Split('\n');
+      var client = c;
+      // réfléchir ou attendre ne bloque pas les autres agents ; les gestes et les lectures restent l'un après l'autre
+      if (args[0] == "penser" || args[0] == "attendre" || args[0] == "chauffer") { var th = new Thread(() => Repondre(client, args)); th.IsBackground = true; th.Start(); }
+      else Repondre(client, args);
+    }
+  }
+  static Ecran ecran; static DateTime derniereCalme = DateTime.MinValue;
+  static void Repondre(System.Net.Sockets.TcpClient c, string[] args) {
       try {
-        c.NoDelay = true;
         var s = c.GetStream();
-        string corps = LireRequete(s);
-        derniereRequete = DateTime.Now;
-        var args = corps.Replace("\r", "").Split('\n');
         string rep = Executer(args);
         byte[] b = Encoding.UTF8.GetBytes(rep);
         byte[] t = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + b.Length + "\r\nConnection: close\r\n\r\n");
         s.Write(t, 0, t.Length); s.Write(b, 0, b.Length); s.Flush();
       } catch { }
       finally { try { c.Close(); } catch { } }
+  }
+  static string U(string b64) { return Encoding.UTF8.GetString(Convert.FromBase64String(b64)); }
+  // fait une action puis rend la main dès que l'écran a fini de bouger (au plus `plafond` ms)
+  static string Calme(string[] a) {
+    if (ecran == null) ecran = new Ecran();
+    derniereCalme = DateTime.Now; ecran.Veiller(true);
+    string r = null; var reste = a.Skip(2).ToArray();
+    var d = a[1].Split(':');   // plafond[:sansEffet:calme] ; les deux derniers raccourcissent l'attente quand le geste ne fait rien charger
+    IntPtr vise = IntPtr.Zero; POINT ou;
+    if (reste.Length > 2 && (reste[0] == "clic" || reste[0] == "glisser" || reste[0] == "molette" || reste[0] == "remplir")) { ou.X = I(reste[1]); ou.Y = I(reste[2]); vise = GetAncestor(WindowFromPoint(ou), 2); }
+    var f = Attente.Attendre(ecran, () => { r = Executer(reste); }, null, I(d[0]), "Claude pilote", d.Length > 2 ? I(d[1]) : 0, d.Length > 2 ? I(d[2]) : 0, vise);
+    derniereCalme = DateTime.Now; cacheElts = null;
+    if (!r.StartsWith("{\"ok\":true")) return r;
+    return "{\"ok\":true,\"titre\":" + J(Titre()) + ",\"urgence\":" + (Urgence() ? "true" : "false") + ",\"verdict\":" + J(f.Verdict.ToString()) + ",\"aire\":" + f.Aire + ",\"ms\":" + f.Ms + "}";
+  }
+  // ce qui se trouve sous un point : le bouton ou le champ (ou son parent quand le point tombe sur son texte), sa place, et ce qu'il contient
+  // mode (facultatif) : 2 = nouvelle série, 1 = retenir ce champ, 3 = série en cours : un champ caché par une liste flottante reste lisible
+  static readonly Dictionary<string, AutomationElement> Connus = new Dictionary<string, AutomationElement>();
+  static string Sous(string[] a) {
+    string nom = "", type = "", val = null, coche = "", cle = a[1] + "," + a[2]; bool secret = false; var r = System.Windows.Rect.Empty;
+    int mode = a.Length > 3 ? I(a[3]) : 0; AutomationElement connu = null, vu = null;
+    if (mode == 2) Connus.Clear();
+    bool couvert = Couvert(I(a[1]), I(a[2]));
+    if (mode == 3 && couvert) Connus.TryGetValue(cle, out connu);
+    var t = System.Threading.Tasks.Task.Run(() => {
+      var e = connu ?? AutomationElement.FromPoint(new System.Windows.Point(I(a[1]), I(a[2])));
+      if (connu == null && e != null && Derriere(e, I(a[1]), I(a[2]))) return;   // sans nom : l'appelant lira le texte à l'écran
+      for (int k = 0; k < 3 && e != null; k++) {
+        string n = e.Current.Name ?? "", ty = Court(e.Current.ControlType) ?? "";
+        if (nom == "" && n.Length > 0 && n.Length < 120) { nom = n; type = ty; r = e.Current.BoundingRectangle; }
+        if (ty == "bouton" || ty == "lien" || ty == "menu" || ty == "case" || ty == "champ" || ty == "onglet" || ty == "liste" || ty == "radio") {
+          if (n != "") nom = n;
+          type = ty; r = e.Current.BoundingRectangle; object p; vu = e;
+          if (ty == "champ" || ty == "liste") {
+            secret = e.Current.IsPassword;
+            if (!secret && e.TryGetCurrentPattern(ValuePattern.Pattern, out p)) { val = ((ValuePattern)p).Current.Value ?? ""; if (val.Length > 400) val = val.Substring(0, 400); }
+          } else if (ty == "case" && e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) coche = ((TogglePattern)p).Current.ToggleState == ToggleState.On ? "oui" : "non";
+          else if (ty == "radio" && e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) coche = ((SelectionItemPattern)p).Current.IsSelected ? "oui" : "non";
+          break;
+        }
+        e = TreeWalker.ControlViewWalker.GetParent(e);
+      }
+    });
+    bool fini = false; try { fini = t.Wait(500); } catch { }
+    if (!fini) return ",\"nom\":\"\",\"type\":\"\"";
+    if ((mode == 1 || mode == 2) && vu != null && !couvert) Connus[cle] = vu;
+    return ",\"nom\":" + J(nom) + ",\"type\":" + J(type) + (val != null ? ",\"valeur\":" + J(val) : "") + (coche != "" ? ",\"coche\":\"" + coche + "\"" : "") + (secret ? ",\"secret\":true" : "") + (couvert ? ",\"couvert\":true" : "")
+      + (r.IsEmpty ? "" : ",\"rect\":[" + (int)r.X + "," + (int)r.Y + "," + (int)r.Width + "," + (int)r.Height + "]");
+  }
+  // Windows donne parfois l'élément de la fenêtre du DESSOUS (menu Démarrer ouvert par-dessus une page) : le clic, lui, irait à celle du dessus
+  static bool Derriere(AutomationElement e, int x, int y) {
+    POINT p; p.X = x; p.Y = y; IntPtr w = WindowFromPoint(p); if (w == IntPtr.Zero) return false;
+    uint pid; GetWindowThreadProcessId(w, out pid); if (e.Current.ProcessId == (int)pid) return false;
+    for (int k = 0; k < 40 && e != null; k++) {
+      int h = e.Current.NativeWindowHandle; if (h != 0) return GetAncestor(new IntPtr(h), 2) != GetAncestor(w, 2);
+      e = TreeWalker.RawViewWalker.GetParent(e);
     }
+    return false;
+  }
+  // une petite fenêtre flottante du même programme (suggestions du navigateur, liste ouverte) passe-t-elle devant ce point ?
+  static bool Couvert(int x, int y) {
+    POINT p; p.X = x; p.Y = y; IntPtr h = GetAncestor(WindowFromPoint(p), 2), f = GetForegroundWindow();
+    if (h == IntPtr.Zero || f == IntPtr.Zero || h == f || (GetWindowLong(h, -16).ToInt64() & 0x00C00000L) == 0x00C00000L) return false;   // une vraie fenêtre a une barre de titre
+    uint a, b; GetWindowThreadProcessId(h, out a); GetWindowThreadProcessId(f, out b); return a == b;
+  }
+  // met le curseur dans un champ déjà reconnu, sans souris : comme Tab, ça n'ouvre pas les suggestions et ferme celles du champ d'avant
+  static bool Focaliser(int x, int y, out AutomationElement e) {
+    if (!Connus.TryGetValue(x + "," + y, out e)) return false;
+    var el = e; bool ok = false;
+    var t = System.Threading.Tasks.Task.Run(() => {
+      uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+      if (el.Current.ProcessId != (int)pid) return;               // pas la fenêtre active : le clic s'en charge
+      el.SetFocus();
+      for (int i = 0; i < 30 && !(ok = el.Current.HasKeyboardFocus); i++) Thread.Sleep(5);
+    });
+    try { t.Wait(600); } catch { }
+    return ok;
+  }
+  // écarte la liste flottante qui cache ce point : curseur sur l'élément, sinon Échap (seulement si elle est encore là)
+  static void Degager(int x, int y) {
+    AutomationElement e; if (!Couvert(x, y)) return;
+    Focaliser(x, y, out e); for (int i = 0; i < 15 && Couvert(x, y); i++) Thread.Sleep(10);
+    if (!Couvert(x, y)) return;
+    Combo(new int[] { 0x1B }); for (int i = 0; i < 30 && Couvert(x, y); i++) Thread.Sleep(10);
+  }
+  // écrit dans un champ : curseur dedans, puis tout le texte d'un bloc
+  static void Remplir(int x, int y, bool vider, string s) {
+    AutomationElement e; string deja = null;
+    if (Focaliser(x, y, out e)) {
+      if (Poser(s, vider ? 1 : 2, x, y)) return;
+      deja = Valeur(e); bool plein = deja != "";
+      if (vider && plein) Combo(new int[] { 0x11, 0x41 }); else if (plein) Combo(new int[] { 0x11, 0x23 });   // tout remplacer, ou continuer à la fin
+    } else {
+      Degager(x, y); Clic(x, y, "gauche", 1); Thread.Sleep(25);
+      if (Poser(s, vider ? 1 : 0, x, y)) return;
+      if (vider) Combo(new int[] { 0x11, 0x41 });
+    }
+    Frappe(s, Web()); Avaler(e, deja, s);
+  }
+  static string Valeur(AutomationElement e) { object p; try { return e != null && e.TryGetCurrentPattern(ValuePattern.Pattern, out p) ? ((ValuePattern)p).Current.Value ?? "" : null; } catch { return null; } }
+  // Le texte part d'un bloc, mais l'application le lit à son rythme : changer de champ trop tôt enverrait la fin ailleurs. On attend que le champ contienne tout.
+  static void Avaler(AutomationElement e, string deja, string s) {
+    string voulu = Net(s); if (voulu.Length > 60) voulu = voulu.Substring(voulu.Length - 60);
+    var t = System.Threading.Tasks.Task.Run(() => {
+      if (deja == null || voulu == "" || Net(deja).Contains(voulu)) { Thread.Sleep(Math.Min(400, 40 + 2 * s.Length)); return; }   // illisible, ou déjà le même texte : on ne peut pas comparer
+      string avant = deja; var c = Stopwatch.StartNew(); long bouge = -1;
+      while (c.ElapsedMilliseconds < 600) {
+        string v = Valeur(e); if (v == null || Net(v).Contains(voulu)) return;
+        if (v != avant) { avant = v; bouge = c.ElapsedMilliseconds; } else if (bouge >= 0 && c.ElapsedMilliseconds - bouge > 150) return;   // la page a mis le texte à sa façon
+        Thread.Sleep(8);
+      }
+    });
+    try { t.Wait(900); } catch { }
+  }
+  static string Net(string s) { var b = new StringBuilder(); foreach (char c in s) if (char.IsLetterOrDigit(c)) b.Append(char.ToLowerInvariant(c)); return b.ToString(); }
+  // liste déroulante : l'ouvre, tape le nom de l'option, valide. Entrée seulement si la liste est vraiment ouverte (fermée, Entrée enverrait le formulaire)
+  static void Choisir(int x, int y, string option) {
+    AutomationElement e; bool pris = Focaliser(x, y, out e);
+    if (e == null) try { e = AutomationElement.FromPoint(new System.Windows.Point(x, y)); } catch { }
+    if (pris) Combo(new int[] { 0x12, 0x28 }); else { Degager(x, y); Clic(x, y, "gauche", 1); }
+    for (int i = 0; i < 30 && !Ouverte(e); i++) Thread.Sleep(10);
+    Frappe(option, Web()); Thread.Sleep(40);
+    if (Ouverte(e)) { Combo(new int[] { 0x0D }); for (int i = 0; i < 20 && Ouverte(e); i++) Thread.Sleep(10); }
+  }
+  static bool Ouverte(AutomationElement e) {
+    object p; try { return e != null && e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p) && ((ExpandCollapsePattern)p).Current.ExpandCollapseState == ExpandCollapseState.Expanded; } catch { return false; }
   }
   static string LireRequete(System.Net.Sockets.NetworkStream s) {
     var ms = new System.IO.MemoryStream(); var buf = new byte[65536];
@@ -144,14 +283,23 @@ public static class Pilote {
     try {
       string cmd = a.Length > 0 ? a[0] : "";
       if (cmd == "attendre") { Thread.Sleep(Math.Max(0, Math.Min(600000, I(a[1])))); return "{\"ok\":true}"; }
+      if (cmd == "penser") {   // penser, fil, modèle, effort, consigne, texte, image ou -, temps maximal
+        var c = Stopwatch.StartNew(); int n; string t = Cerveau.Penser(a[1], a[2], a[3], U(a[4]), U(a[5]), a[6] == "-" ? null : a[6], I(a[7]), out n);
+        return "{\"ok\":true,\"texte\":" + J(t) + ",\"ms\":" + c.ElapsedMilliseconds + ",\"sortie\":" + n + "}";
+      }
+      if (cmd == "chauffer") { Cerveau.Chauffer(a[1], a[2], U(a[3])); return "{\"ok\":true}"; }
+      if (cmd == "oublier") { Cerveau.Oublier(a[1]); return "{\"ok\":true}"; }
+      if (cmd == "calme") return Calme(a);
       if (cmd == "ping") return "{\"ok\":true,\"pid\":" + Process.GetCurrentProcess().Id + "}";
-      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres" || cmd == "ocr" || cmd == "present" || cmd == "attendre-que";
+      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres" || cmd == "ocr" || cmd == "present" || cmd == "attendre-que" || cmd == "sous" || cmd == "mot";
       if (!lecture) { cacheElts = null; NomsProc.Clear(); }
       if (!lecture && Urgence()) return "{\"ok\":false,\"urgence\":true}";
       string extra = "";
       switch (cmd) {
         case "titre": break;
+        case "sous": extra = Sous(a); break;
         case "ocr": extra = OcrJson(a); break;
+        case "mot": extra = ",\"nom\":" + J(Mot(I(a[1]), I(a[2]))); break;
         case "present": extra = Present(a); break;
         case "attendre-que": extra = AttendreQue(a); break;
         case "fenetres": {
@@ -165,6 +313,10 @@ public static class Pilote {
         case "capture": extra = Capture(a); break;
         case "elements": extra = Elements(int.Parse(a[1])); break;
         case "clic": Clic(I(a[1]), I(a[2]), a[3], I(a[4])); break;
+        case "remplir": Remplir(I(a[1]), I(a[2]), a[3] == "1", U(a[4])); break;
+        case "choisir": Choisir(I(a[1]), I(a[2]), U(a[3])); break;
+        case "adresse": Adresse(U(a[1])); break;
+        case "degager": Degager(I(a[1]), I(a[2])); break;
         case "bouger": SetCursorPos(I(a[1]), I(a[2])); break;
         case "glisser": Glisser(I(a[1]), I(a[2]), I(a[3]), I(a[4])); break;
         case "molette": Molette(I(a[1]), I(a[2]), I(a[3]), a[4] == "1"); break;
@@ -174,12 +326,12 @@ public static class Pilote {
             var parts = combo.Split(',');
             var vks = new int[parts.Length];
             for (int i = 0; i < parts.Length; i++) vks[i] = I(parts[i]);
-            Combo(vks); Thread.Sleep(100);
+            Combo(vks); Thread.Sleep(vks[0] == 0x5B || vks[0] == 0x12 ? 100 : 10);   // Win et Alt changent de fenêtre : la suite doit tomber dans la bonne
           }
           break;
         default: throw new Exception("commande inconnue : " + cmd);
       }
-      if (!lecture) Thread.Sleep(30);
+      if (!lecture) Thread.Sleep(5);
       return "{\"ok\":true,\"titre\":" + J(Titre()) + ",\"urgence\":" + (Urgence() ? "true" : "false") + extra + "}";
     } catch (Exception e) {
       var x = e is AggregateException && e.InnerException != null ? e.InnerException : e;
@@ -241,6 +393,25 @@ public static class Pilote {
     foreach (var f in cach) if (Simple(NomProcessus(f.Key)).Contains(m)) return f.Key;
     return IntPtr.Zero;
   }
+  // ouvre une adresse dans le navigateur habituel et le met devant : Windows le laisse souvent derrière la fenêtre active
+  static string Navigateur() {
+    string id = ""; try { using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")) id = ((k == null ? null : k.GetValue("ProgId") as string) ?? "").ToLowerInvariant(); } catch { }
+    foreach (var n in new[] { "chrome", "msedge", "firefox", "brave", "opera", "vivaldi" }) if (id.StartsWith(n)) return n;
+    return "";
+  }
+  static void Adresse(string u) {
+    string nav = u.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? Navigateur() : ""; bool web = nav != "";
+    var avant = new Dictionary<IntPtr, string>(); foreach (var f in Fenetres()) avant[f.Key] = f.Value;
+    Func<IntPtr, bool> sien = h => web && NomProcessus(h).ToLowerInvariant() == nav;
+    bool ouvert = avant.Keys.Any(sien), devant = sien(GetForegroundWindow());
+    if (ouvert) Process.Start(new ProcessStartInfo(u) { UseShellExecute = true });          // il est déjà lancé : il prend l'adresse aussitôt
+    else Process.Start("explorer.exe", "\"" + u + "\"");                                    // sinon lancé par l'Explorateur, pour qu'il ne dépende pas de pilote
+    for (int i = 0; i < (ouvert ? 40 : 160); i++) {
+      Thread.Sleep(25); if (!devant && sien(GetForegroundWindow())) return;
+      foreach (var f in Fenetres()) { string t; bool neuf = !avant.TryGetValue(f.Key, out t); if (web ? sien(f.Key) && (neuf || t != f.Value) : neuf) { Activer(f.Key, u); return; } }
+    }
+    if (web && !devant) foreach (var f in Fenetres()) if (sien(f.Key)) { Activer(f.Key, u); return; }
+  }
   static void Focus(string morceau) {
     string m = Simple(morceau);
     IntPtr cible = Trouver(m);
@@ -260,6 +431,9 @@ public static class Pilote {
       foreach (var f in Fenetres()) { if (b.Length > 0) b.Append(" | "); b.Append(f.Value.Length > 50 ? f.Value.Substring(0, 50) : f.Value); if (b.Length > 600) break; }
       throw new Exception("aucune fenêtre ni programme ne correspond à « " + morceau + " ». Fenêtres ouvertes : " + b);
     }
+    Activer(cible, morceau);
+  }
+  static void Activer(IntPtr cible, string morceau) {
     if (!IsWindowVisible(cible)) { ShowWindow(cible, 5); Thread.Sleep(150); } // SW_SHOW : sortie de la zone de notification
     if (IsIconic(cible)) ShowWindow(cible, 9); // SW_RESTORE
     if (GetForegroundWindow() == cible) return;
@@ -282,6 +456,14 @@ public static class Pilote {
   }
 
   // ───────── capture ─────────
+  // Mini et les viseurs se cachent le temps d'une capture
+  static List<IntPtr> Cacher(int ms) {
+    var l = new List<IntPtr>();
+    EnumWindows((f, _) => { if (IsWindowVisible(f)) { var sb = new StringBuilder(64); GetWindowText(f, sb, 64); string t = sb.ToString(); if (t == "Claude pilote personnage" || t == "Claude pilote viseur") l.Add(f); } return true; }, IntPtr.Zero);
+    foreach (var f in l) ShowWindow(f, 0);
+    if (l.Count > 0) Thread.Sleep(ms);
+    return l;
+  }
   static string Capture(string[] a) {
     string sortie = a[1]; int maxW = I(a[2]); bool tous = a[3] == "1", grille = a[4] == "1";
     int x = 0, y = 0, w = GetSystemMetrics(0), h = GetSystemMetrics(1);
@@ -293,11 +475,9 @@ public static class Pilote {
     int iw = (int)Math.Round(w / echelle), ih = (int)Math.Round(h / echelle);
     using (var brut = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
       // le personnage Claude de l'overlay se cache le temps de la capture (Claude voit l'écran tel quel)
-      IntPtr perso = FindWindow(null, "Claude pilote personnage");
-      bool cache = perso != IntPtr.Zero && IsWindowVisible(perso);
-      if (cache) { ShowWindow(perso, 0); Thread.Sleep(45); }
+      var caches = Cacher(45);
       try { using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy); }
-      finally { if (cache) ShowWindow(perso, 4); }
+      finally { foreach (var fen in caches) ShowWindow(fen, 4); }
       using (var img = new Bitmap(iw, ih, PixelFormat.Format24bppRgb)) {
         using (var g = Graphics.FromImage(img)) {
           // réduction nette : bicubique haute qualité, bords sans halo (l'ancien bilinéaire + JPEG 70 rendait le texte flou)
@@ -328,7 +508,8 @@ public static class Pilote {
           }
         }
         // PNG : texte net, et le coût en tokens dépend des pixels, pas du poids du fichier
-        img.Save(sortie, ImageFormat.Png);
+        if (sortie.EndsWith(".jpg")) { using (var f = System.IO.File.Create(sortie)) Cerveau.EcrireJpeg(img, f); }
+        else img.Save(sortie, ImageFormat.Png);
       }
     }
     return ",\"ox\":" + x + ",\"oy\":" + y + ",\"w\":" + w + ",\"h\":" + h + ",\"iw\":" + iw + ",\"ih\":" + ih + ",\"echelle\":" + N(echelle);
@@ -436,11 +617,9 @@ public static class Pilote {
     int iw = Math.Max(1, (int)(w * f)), ih = Math.Max(1, (int)(h * f));
     byte[] png;
     using (var brut = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
-      IntPtr perso = FindWindow(null, "Claude pilote personnage");
-      bool cache = perso != IntPtr.Zero && IsWindowVisible(perso);
-      if (cache) { ShowWindow(perso, 0); Thread.Sleep(30); }
+      var caches = Cacher(30);
       try { using (var g = Graphics.FromImage(brut)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy); }
-      finally { if (cache) ShowWindow(perso, 4); }
+      finally { foreach (var fen in caches) ShowWindow(fen, 4); }
       using (var img = new Bitmap(iw, ih, PixelFormat.Format32bppArgb)) {
         using (var g = Graphics.FromImage(img)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(brut, 0, 0, iw, ih); }
         using (var ms = new System.IO.MemoryStream()) { img.Save(ms, ImageFormat.Bmp); png = ms.ToArray(); }
@@ -473,6 +652,19 @@ public static class Pilote {
     while (op.Status == Windows.Foundation.AsyncStatus.Started) Thread.Sleep(2);
     if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw new Exception("OCR : " + (op.ErrorCode != null ? op.ErrorCode.Message : op.Status.ToString()));
     return op.GetResults();
+  }
+
+  // Ce qui est écrit au point visé, ou juste dessous pour une icône : seulement ces mots-là, pas ceux des boutons d'à côté.
+  static string Mot(int x, int y) {
+    string mieux = ""; double court = 1e9;
+    foreach (var l in Ocr(Math.Max(0, x - 280), Math.Max(0, y - 32), 560, 96)) for (int i = 0, k; i < l.Mots.Count; i = k) {
+      int[] b = l.Boites[i]; int g = b[0], h = b[1], d = b[0] + b[2], bas = b[1] + b[3]; string t = l.Mots[i];
+      for (k = i + 1; k < l.Mots.Count && l.Boites[k][0] - d < Math.Max(12, (bas - h) * 0.9); k++) { b = l.Boites[k]; t += " " + l.Mots[k]; d = b[0] + b[2]; h = Math.Min(h, b[1]); bas = Math.Max(bas, b[1] + b[3]); }
+      double dx = x < g ? g - x : x > d ? x - d : 0, dy = y < h ? h - y : y > bas ? (y - bas) * 1.8 : 0;
+      if (dx > 130 || dx + dy >= court) continue;
+      court = dx + dy; mieux = t;
+    }
+    return System.Text.RegularExpressions.Regex.Replace(mieux, @"^(?:[QOPp0©®•·] )+(?=\p{Lu}\p{Ll})", "");   // la loupe et les petites icônes lues comme des lettres
   }
 
   static string OcrJson(string[] a) {
@@ -590,10 +782,11 @@ public static class Pilote {
   }
   static void Clic(int x, int y, string bouton, int fois) {
     uint bas, haut; Boutons(bouton, out bas, out haut);
-    SetCursorPos(x, y); Thread.Sleep(40);
+    SetCursorPos(x, y); Thread.Sleep(10);
     for (int i = 0; i < fois; i++) {
-      mouse_event(bas, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(20);
-      mouse_event(haut, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(50);
+      if (i > 0) Thread.Sleep(40);
+      mouse_event(bas, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(10);
+      mouse_event(haut, 0, 0, 0, UIntPtr.Zero);
     }
   }
   static void Glisser(int x1, int y1, int x2, int y2) {
@@ -611,31 +804,74 @@ public static class Pilote {
   // ───────── clavier ─────────
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScanW(char c);
 
-  // Vraies touches du clavier (disposition actuelle, AZERTY compris) quand le caractère en a une :
-  // certaines applis (Blender, jeux) ignorent les caractères Unicode injectés. Sinon, Unicode.
-  static void Texte(string s) {
-    int taille = Marshal.SizeOf(typeof(INPUT));
+  // Tout le texte part d'un bloc, rien n'est étalé lettre par lettre. Dans un champ de texte : caractères Unicode (insensibles à la
+  // disposition et à Verr. maj). Ailleurs (Blender, jeux, qui ignorent l'Unicode injecté) : les vraies touches, d'un bloc aussi.
+  // Trois façons d'écrire, de la plus sûre à la plus générale : 1. champ Windows classique (Bloc-notes, « Enregistrer sous », Exécuter…) : le texte est posé d'un coup
+  // dans le champ ; 2. champ d'un navigateur ou d'une appli Electron : toutes les lettres d'un bloc ; 3. ailleurs (jeux, Blender, WPF…) : vraies touches.
+  static void Texte(string s) { if (!Poser(s, 0, -1, -1)) Frappe(s, Web() && DansUnChamp()); }
+  static bool DansUnChamp() {
+    bool champ = false;
+    var t = System.Threading.Tasks.Task.Run(() => { var ty = AutomationElement.FocusedElement.Current.ControlType; champ = ty == ControlType.Edit || ty == ControlType.Document || ty == ControlType.ComboBox; });
+    try { t.Wait(150); } catch { }
+    return champ;
+  }
+  static string Classe(IntPtr h) { var sb = new StringBuilder(128); GetClassNameW(h, sb, 128); return sb.ToString(); }
+  static bool Web() { string k = Classe(GetForegroundWindow()); return k.StartsWith("Chrome_WidgetWin") || k == "MozillaWindowClass"; }
+  [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO { public int cbSize, flags; public IntPtr active, focus, capture, menu, deplace, curseur; public int g, h, d, b; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint fil, ref GUITHREADINFO i);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint ms, out IntPtr r);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+  // sel : 0 = au curseur, 1 = à la place de tout, 2 = à la fin. x,y (ou -1) : le champ visé doit contenir ce point, sinon le clic n'a pas encore pris
+  static bool Poser(string s, int sel, int x, int y) {
+    var g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)); IntPtr r;
+    if (s == "" || !GetGUIThreadInfo(0, ref g) || g.focus == IntPtr.Zero) return false;
+    string k = Classe(g.focus).ToLowerInvariant(); long style = GetWindowLong(g.focus, -16).ToInt64();
+    if (!(k == "edit" || k.StartsWith("richedit") || k.Contains(".edit.") || k.Contains(".richedit")) || (style & 0x0800) != 0) return false;   // 0x0800 : lecture seule
+    if (x >= 0) { RECT c; if (!GetWindowRect(g.focus, out c) || x < c.L || x >= c.R || y < c.T || y >= c.B) return false; }
+    s = s.Replace("\r", ""); bool plusieurs = (style & 0x0004) != 0; string corps, suite;
+    if (plusieurs) { corps = s.TrimEnd('\n'); suite = s.Substring(corps.Length); }                                    // retours à la fin = touche Entrée
+    else { int n = s.IndexOfAny(new[] { '\n', '\t' }); corps = n < 0 ? s : s.Substring(0, n); suite = n < 0 ? "" : s.Substring(n); }
+    if (sel == 1 && SendMessageTimeoutW(g.focus, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 2000, out r) == IntPtr.Zero) return false;
+    if (sel == 2) { if (SendMessageTimeoutW(g.focus, 0x000E, IntPtr.Zero, IntPtr.Zero, 2, 2000, out r) == IntPtr.Zero) return false; SendMessageTimeoutW(g.focus, 0x00B1, r, r, 2, 2000, out r); }
+    if (corps != "" && SendMessageTimeoutW(g.focus, 0x00C2, new IntPtr(1), corps.Replace("\n", "\r\n"), 2, 3000, out r) == IntPtr.Zero) return false;
+    for (int i = 0; i < suite.Length; i++) {
+      if (suite[i] == '\n' || suite[i] == '\t') { Combo(new int[] { suite[i] == '\n' ? 0x0D : 0x09 }); Thread.Sleep(40); }
+      else { Texte(suite.Substring(i)); break; }                                                                       // le curseur a changé de champ
+    }
+    return true;
+  }
+  static INPUT Touche(int vk, uint drapeaux) { var i = new INPUT(); i.type = 1; i.ki.wVk = (ushort)vk; i.ki.wScan = (ushort)MapVirtualKey((uint)vk, 0); i.ki.dwFlags = drapeaux; return i; }
+  static void Partir(List<INPUT> l) { if (l.Count > 0) SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(INPUT))); l.Clear(); }
+  [DllImport("user32.dll")] static extern int ToUnicodeEx(uint vk, uint scan, byte[] etat, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int n, uint f, IntPtr disposition);
+  [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint fil);
+  // touche morte (^ et ¨, mais aussi ~ et ` avec AltGr) : elle attendrait la lettre d'après (« ~a » donnerait « ã », « ~ » suivi d'une espace la perdrait)
+  static bool Morte(short k) {
+    var e = new byte[256]; int m = (k >> 8) & 0xFF;
+    if ((m & 1) != 0) e[0x10] = 0x80; if ((m & 2) != 0) e[0x11] = 0x80; if ((m & 4) != 0) e[0x12] = 0x80;
+    uint vk = (uint)(k & 0xFF); return ToUnicodeEx(vk, MapVirtualKey(vk, 0), e, new StringBuilder(8), 8, 4, GetKeyboardLayout(0)) < 0;   // 4 : ne dérange pas l'état du clavier
+  }
+  static void Frappe(string s, bool unicode) {
+    var l = new List<INPUT>(); bool maj = !unicode && (GetKeyState(0x14) & 1) != 0;
+    if (maj) Combo(new int[] { 0x14 });                                          // Verr. maj inverserait les lettres : coupé le temps d'écrire
     foreach (char c in s) {
       if (c == '\r') continue;
-      if (c == '\n') { Combo(new int[] { 0x0D }); continue; }
-      if (c == '\t') { Combo(new int[] { 0x09 }); continue; }
-      short k = VkKeyScanW(c);
-      if (k != -1) {
-        int vkc = k & 0xFF, mods = (k >> 8) & 0xFF;
-        var touches = new List<int>();
-        if ((mods & 6) == 6) { touches.Add(0x11); touches.Add(0x12); }      // AltGr = Ctrl+Alt
-        else { if ((mods & 2) != 0) touches.Add(0x11); if ((mods & 4) != 0) touches.Add(0x12); }
-        if ((mods & 1) != 0) touches.Add(0x10);
-        touches.Add(vkc);
-        Combo(touches.ToArray());
-        continue;
+      if (c == '\n' || c == '\t') { Partir(l); Combo(new int[] { c == '\n' ? 0x0D : 0x09 }); continue; }
+      short k = unicode ? (short)-1 : VkKeyScanW(c);
+      if (k != -1 && !Morte(k)) {
+        int mods = (k >> 8) & 0xFF; var m = new List<int>();
+        if ((mods & 2) != 0) m.Add(0x11); if ((mods & 4) != 0) m.Add(0x12); if ((mods & 1) != 0) m.Add(0x10);   // AltGr = Ctrl+Alt
+        foreach (int v in m) l.Add(Touche(v, 0));
+        l.Add(Touche(k & 0xFF, 0)); l.Add(Touche(k & 0xFF, 2));
+        for (int i = m.Count - 1; i >= 0; i--) l.Add(Touche(m[i], 2));
+      } else {
+        if (!unicode) { Partir(l); Thread.Sleep(8); }                            // hors navigateur, une lettre absente du clavier part seule : en rafale, certaines applis répètent la dernière
+        for (int i = 0; i < 2; i++) { var u = new INPUT(); u.type = 1; u.ki.wScan = c; u.ki.dwFlags = i == 0 ? 0x0004u : 0x0006u; l.Add(u); }
+        if (!unicode) { Partir(l); Thread.Sleep(12); }
       }
-      var a = new INPUT[2];
-      a[0].type = 1; a[0].ki.wScan = c; a[0].ki.dwFlags = 0x0004;
-      a[1].type = 1; a[1].ki.wScan = c; a[1].ki.dwFlags = 0x0004 | 0x0002;
-      SendInput(2, a, taille);
-      Thread.Sleep(4);
+      if (l.Count > 1000) { Partir(l); Thread.Sleep(5); }   // très long texte : la file de Windows a une taille limite
     }
+    Partir(l); if (maj) Combo(new int[] { 0x14 });
   }
   static uint Etendue(int vk) { return ((vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C || vk == 0x5D) ? 1u : 0u; }
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);

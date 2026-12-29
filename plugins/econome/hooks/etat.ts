@@ -4,7 +4,7 @@ import type { Page } from './page.ts'
 import type { Plage } from './reperes.ts'
 import type { Decision } from './decision.ts'
 export type $ = EngineInterface
-export const VERSION = '2.0.7'
+export const VERSION = '2.1.0'
 
 // délais et seuils que ECONOME_TEST=1 raccourcit
 export const R = {
@@ -179,8 +179,8 @@ export const E = {
   design: 0,                         // mode design : messages pendant lesquels il tient encore (0 = éteint)
   methodeDonnee: false,              // la méthode de design est dans le contexte (à redonner après une compaction)
   vues: [] as string[],              // dernières images regardées (la plus récente d'abord) : à regarder de nouveau après une compaction
-  page: undefined as Page | undefined, // v0.9.1 : la page sur laquelle porte le design, avec tout ce qu'elle affiche
-  pageLue: new Set<string>(),        // ses fichiers lus en entier depuis la dernière compaction
+  page: undefined as Page | undefined, // la page sur laquelle porte le design, et son résumé préparé (v0.11)
+  pageLue: new Set<string>(),        // fichiers lus en entier depuis la dernière compaction
   pageRappelee: false,               // « tu modifies sans avoir tout lu » : dit une fois
   sommaireAJoindre: false,           // après une compaction : le sommaire revient devant le modèle
 }

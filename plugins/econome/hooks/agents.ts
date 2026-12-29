@@ -8,10 +8,11 @@ import { alertesADire } from './controles.ts'
 
 // sortie d'une commande : bruit retiré, long journal plié (le milieu reste lisible dans un fichier) ; undefined = rien à changer
 export async function alleger($: $, commande: string, stdout: string): Promise<string | undefined> {
+  if (litDuCode(commande)) return undefined // du code demandé à lire est rendu tel quel
   const net = nettoyer(stdout)
   let sortie = net.texte
   T.nettoyage.gagne += Math.max(0, net.avant - sortie.length)
-  if (sortie.length > T.vestiaire.seuil && !litDuCode(commande)) { // du code demandé à lire n'est jamais plié
+  if (sortie.length > T.vestiaire.seuil) {
     E.vestiaireN = (E.vestiaireN + 1) % VESTIAIRE_PLACES
     const chemin = f(`vestiaire/${E.conv}-${E.vestiaireN}.log`)
     await $.fs.write(chemin, sortie)

@@ -47,12 +47,11 @@ async function suiteDuTour($: $, demande: string, reponse: string, raison: strin
   const tokens = (await $.session.usage()).context.tokens ?? 0
   if (E.testCompact) { E.testCompact = false; await pCarnet; await compacter($, tokens, 'test') }
   else if (!fini) { /* tour interrompu : /compact serait refusé ; ce sera fait à la fin du prochain */ }
-  // v0.9 : un résumé efface toutes les images vues. Pendant un design, seulement si le contexte déborde vraiment
-  else if (E.design && !E.test && tokens <= PALIER_SECU) { /* gardé entier */ }
   else if (tokens > R.COMPACT_ETAPE) { if (libre()) await compacter($, tokens, tokens > PALIER_SECU ? 'palier' : 'fin-de-tour') }
-  else if (tokens > R.COMPACT_MIN && reponse && demande) { if ((await pCarnet)?.fini && libre()) await compacter($, tokens, 'etape') }
+  // « étape finie » : pas pendant un design, où il faut ensuite regarder de nouveau les images et relire le CSS (v0.11)
+  else if (tokens > R.COMPACT_MIN && reponse && demande && (!E.design || E.test)) { if ((await pCarnet)?.fini && libre()) await compacter($, tokens, 'etape') }
   // absence longue → compaction juste avant que le cache n'expire (relue au tarif cache, pas plein tarif)
-  if (tokens > R.FROID_COMPACT && !E.design) {
+  if (tokens > R.FROID_COMPACT) {
     $.clock.after(Math.max(1000, R.FROID_AVANT_MS - (Date.now() - E.finTour)), async () => {
       if (!libre()) return
       const t = (await $.session.usage()).context.tokens ?? 0

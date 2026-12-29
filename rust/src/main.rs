@@ -2,10 +2,14 @@
 // la demande part à Claude Code (headless, avec tes plugins), la réponse s'affiche et est lue à voix haute.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appel;
 mod distant;
+mod fenetres;
 mod ia;
+mod icone;
 mod installation;
 mod maj;
+mod mini;
 mod moteur;
 mod outils;
 mod voix;
@@ -20,23 +24,22 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-const LARGEUR: f64 = 880.0;
+pub const LARGEUR: f64 = 880.0;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 pub static VISIBLE: AtomicBool = AtomicBool::new(false);
 
-struct Fen {
+pub struct Fen {
     glisse: bool,
     a_eu_focus: bool,
     parle: bool,
     hauteur: f64,
-    zone: Option<(i32, i32, u32, u32, f64)>, // zone de travail de l'écran (pixels réels) + échelle
     pos_logo: Option<(f64, f64)>,
     coucou_attente: bool,
     perso_exe: Option<PathBuf>,
@@ -44,13 +47,12 @@ struct Fen {
     contexte_exe: Option<PathBuf>,
     raccourci: String,
 }
-static FEN: LazyLock<Mutex<Fen>> = LazyLock::new(|| {
+pub static FEN: LazyLock<Mutex<Fen>> = LazyLock::new(|| {
     Mutex::new(Fen {
         glisse: false,
         a_eu_focus: false,
         parle: false,
         hauteur: 150.0,
-        zone: None,
         pos_logo: None,
         coucou_attente: false,
         perso_exe: None,
@@ -76,6 +78,7 @@ pub fn emettre(canal: &str, v: Value) {
     evt(Evt::Page(canal.into(), v));
 }
 pub fn envoyer(m: Value) {
+    fenetres::sur_claude(&m);
     evt(Evt::Claude(m));
 }
 pub fn notifier(titre: &str, corps: &str) {
@@ -102,38 +105,14 @@ fn demarrer_messager(app: AppHandle) {
     });
 }
 
-fn app() -> &'static AppHandle {
+pub fn app() -> &'static AppHandle {
     APP.get().expect("app")
 }
-fn fenetre() -> Option<WebviewWindow> {
+pub fn fenetre() -> Option<WebviewWindow> {
     APP.get().and_then(|a| a.get_webview_window("main"))
 }
 
-// ───────── fenêtre ─────────
-fn placer(w: &WebviewWindow) {
-    let curseur = app().cursor_position().unwrap_or(PhysicalPosition::new(0.0, 0.0));
-    let ecrans = w.available_monitors().unwrap_or_default();
-    let ecran = ecrans
-        .iter()
-        .find(|m| {
-            let (p, s) = (m.position(), m.size());
-            curseur.x >= p.x as f64 && curseur.y >= p.y as f64 && curseur.x < (p.x + s.width as i32) as f64 && curseur.y < (p.y + s.height as i32) as f64
-        })
-        .cloned()
-        .or_else(|| w.primary_monitor().ok().flatten());
-    let Some(m) = ecran else { return };
-    let z = m.work_area();
-    let echelle = m.scale_factor();
-    let hauteur = {
-        let mut f = FEN.lock().unwrap();
-        f.zone = Some((z.position.x, z.position.y, z.size.width, z.size.height, echelle));
-        f.hauteur
-    };
-    let (l, h) = ((LARGEUR * echelle).round() as i32, (hauteur * echelle).round() as i32);
-    let _ = w.set_position(PhysicalPosition::new(z.position.x + (z.size.width as i32 - l) / 2, z.position.y + z.size.height as i32 - h));
-    let _ = w.set_size(PhysicalSize::new(l as u32, h as u32));
-}
-
+// ───────── fenêtre (géométrie et modes : fenetres.rs) ─────────
 fn afficher_sans_focus(w: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
@@ -146,7 +125,7 @@ fn afficher_sans_focus(w: &WebviewWindow) {
     }
 }
 
-fn prendre_focus(w: &WebviewWindow) {
+pub fn prendre_focus(w: &WebviewWindow) {
     let _ = w.show();
     let _ = w.set_focus();
     // Windows refuse parfois le premier coup : on insiste un peu tant que la barre est ouverte
@@ -174,28 +153,82 @@ fn memoire_page(w: &WebviewWindow, basse: bool) {
     });
 }
 
+/// Le micro de la barre : autorisé pour notre page seulement, sans la question du navigateur.
+fn autoriser_micro(w: &WebviewWindow) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, PermissionRequestedEventHandler};
+    let _ = w.with_webview(|p| unsafe {
+        if let Ok(v) = p.controller().CoreWebView2() {
+            let mut jeton = 0;
+            let _ = v.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut quoi = COREWEBVIEW2_PERMISSION_KIND::default();
+                    args.PermissionKind(&mut quoi)?;
+                    if quoi == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                    }
+                    Ok(())
+                })),
+                &mut jeton,
+            );
+        }
+    });
+}
+
 pub fn montrer() {
     let Some(w) = fenetre() else { return };
     memoire_page(&w, false);
     moteur::reveiller();
-    placer(&w);
+    if VISIBLE.load(Ordering::SeqCst) {
+        fenetres::revenir();
+        return;
+    }
+    fenetres::preparer(&w);
     VISIBLE.store(true, Ordering::SeqCst);
     FEN.lock().unwrap().a_eu_focus = false;
     let _ = w.show();
     prendre_focus(&w);
     emettre("ouvrir", Value::Null);
+    fenetres::ouverte();
     coucou();
+}
+pub fn ouvrir_reglages() {
+    montrer();
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(350));
+        emettre("panneau-voix", Value::Null);
+    });
+}
+/// « Hey Claude » entendu : la barre s'ouvre et écoute. `son` : la demande dite dans la foulée, à transcrire.
+pub fn appeler(son: String) {
+    if FEN.lock().unwrap().parle {
+        let _ = std::fs::remove_file(&son);
+        return; // c'est Claude lui-même qui parle
+    }
+    let _ = app().run_on_main_thread(|| {
+        montrer();
+        emettre("appel", Value::Null);
+    });
+    if !son.is_empty() {
+        std::thread::spawn(move || {
+            distant::prechauffer_dictee();
+            let r = distant::reconnaitre(std::path::Path::new(&son)).unwrap_or(Value::Null);
+            let _ = std::fs::remove_file(&son);
+            emettre("appel-dit", json!(r["texte"].as_str().unwrap_or("")));
+        });
+    }
 }
 /// appelé depuis un autre fil (installation) : la fenêtre se manipule sur le fil principal
 pub fn montrer_depuis_fil() {
     let _ = app().run_on_main_thread(montrer);
 }
 
-fn cacher() {
+pub fn cacher() {
     if !VISIBLE.swap(false, Ordering::SeqCst) {
         return;
     }
     emettre("fermer", Value::Null);
+    fenetres::fermee();
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(320));
         if !VISIBLE.load(Ordering::SeqCst) {
@@ -207,7 +240,10 @@ fn cacher() {
     });
 }
 
-fn basculer() {
+pub fn basculer() {
+    if fenetres::revenir() {
+        return; // elle était discrète, ou affichée sans avoir le clavier
+    }
     if VISIBLE.load(Ordering::SeqCst) { cacher() } else { ouvrir_avec_contexte() }
 }
 
@@ -220,11 +256,12 @@ fn ouvrir_avec_contexte() {
     let Some(w) = fenetre() else { return };
     memoire_page(&w, false);
     moteur::reveiller();
-    placer(&w);
+    fenetres::preparer(&w);
     VISIBLE.store(true, Ordering::SeqCst);
     FEN.lock().unwrap().a_eu_focus = false;
     afficher_sans_focus(&w);
     emettre("ouvrir", Value::Null);
+    fenetres::ouverte();
     std::thread::spawn(move || {
         let args: Vec<&str> = if conf_bool("lireSelection", true) { vec!["--selection"] } else { vec![] };
         let r = lancer(&exe, &args, Duration::from_millis(1500));
@@ -293,7 +330,13 @@ fn surveiller_focus() {
             };
             if (!bouge && t - perdu > 220) || (bouge && (t - dernier_mouv > 2500 || dist(p) > dist(p0) + 60.0 * echelle)) {
                 perdu = 0;
-                let _ = app().run_on_main_thread(cacher);
+                // il travaille encore : la barre s'efface à 20 % au lieu de disparaître
+                if fenetres::OCCUPE.load(Ordering::SeqCst) {
+                    FEN.lock().unwrap().a_eu_focus = false;
+                    fenetres::discret();
+                } else {
+                    let _ = app().run_on_main_thread(cacher);
+                }
             }
         }
     });
@@ -381,7 +424,8 @@ fn dictee_windows() {
 
 // ───────── démarrage automatique avec Windows (version installée) ─────────
 fn demarrage_auto() {
-    if cfg!(debug_assertions) {
+    // un essai (données à part) ne remplace pas la version installée au démarrage de Windows
+    if cfg!(debug_assertions) || std::env::var_os("HEY_CLAUDE_DONNEES").is_some() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
@@ -398,10 +442,10 @@ struct VoixDef {
     desc: &'static str,
 }
 const VOIX: [VoixDef; 4] = [
-    VoixDef { id: "fr-FR-VivienneMultilingualNeural", nom: "Vivienne", desc: "Femme · naturelle, chaleureuse" },
-    VoixDef { id: "fr-FR-RemyMultilingualNeural", nom: "Rémy", desc: "Homme · naturel, posé" },
-    VoixDef { id: "fr-FR-DeniseNeural", nom: "Denise", desc: "Femme · claire, classique" },
-    VoixDef { id: "fr-FR-HenriNeural", nom: "Henri", desc: "Homme · grave, classique" },
+    VoixDef { id: "fr-FR-VivienneMultilingualNeural", nom: "Vivienne", desc: "Douce et naturelle" },
+    VoixDef { id: "fr-FR-RemyMultilingualNeural", nom: "Rémy", desc: "Posé et naturel" },
+    VoixDef { id: "fr-FR-DeniseNeural", nom: "Denise", desc: "Claire" },
+    VoixDef { id: "fr-FR-HenriNeural", nom: "Henri", desc: "Grave" },
 ];
 async fn parler(texte: String, voix: Option<String>) -> Option<String> {
     let voix = voix.unwrap_or_else(|| conf_str("voix"));
@@ -424,19 +468,35 @@ async fn parler(texte: String, voix: Option<String>) -> Option<String> {
 // ───────── commandes de la page ─────────
 #[tauri::command]
 async fn taille(h: f64) {
-    let (zone, hauteur) = {
-        let mut f = FEN.lock().unwrap();
-        f.hauteur = h.clamp(120.0, 950.0);
-        (f.zone, f.hauteur)
-    };
-    let (Some(w), Some((_zx, zy, _zw, zh, e))) = (fenetre(), zone) else { return };
-    let hp = (hauteur * e).round() as i32;
-    let taille = w.outer_size().unwrap_or_default();
-    if taille.height as i32 != hp {
-        let pos = w.outer_position().unwrap_or_default();
-        let _ = w.set_size(PhysicalSize::new(taille.width, hp as u32));
-        let _ = w.set_position(PhysicalPosition::new(pos.x, zy + zh as i32 - hp));
+    fenetres::hauteur(h);
+}
+#[tauri::command]
+async fn mode(plein: bool, garder: bool) {
+    fenetres::mode(plein, garder);
+}
+#[tauri::command]
+async fn regler(cle: String, v: Value) {
+    fenetres::regler(&cle, v);
+}
+#[tauri::command]
+async fn transcrire(request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    let tauri::ipc::InvokeBody::Raw(octets) = request.body() else { return Err("son attendu".into()) };
+    let octets = octets.clone();
+    tauri::async_runtime::spawn_blocking(move || distant::transcrire(&octets)).await.map_err(|e| e.to_string())
+}
+/// Répond quand la reconnaissance vocale est chargée (jusqu'à ~20 s la première fois) : la page le dit en attendant.
+#[tauri::command]
+async fn ecoute(v: bool) -> bool {
+    fenetres::ECOUTE.store(v, Ordering::SeqCst);
+    appel::regler();
+    // tant que le micro écoute, Mini se tait : sinon on l'entendrait et on croirait que quelqu'un parle (overlay.cs, AuMicro)
+    let micro = std::env::temp_dir().join("claude-duo-micro.txt");
+    let _ = if v { std::fs::write(micro, std::process::id().to_string()) } else { std::fs::remove_file(micro) };
+    if v {
+        distant::voix_servie();
+        let _ = tauri::async_runtime::spawn_blocking(distant::prechauffer_dictee).await;
     }
+    true
 }
 #[tauri::command]
 async fn demander(t: Value) {
@@ -459,15 +519,9 @@ async fn parle(v: bool) {
     FEN.lock().unwrap().parle = v;
     let _ = std::fs::write(std::env::temp_dir().join("claude-duo-claude.txt"), format!("{} {}", if v { 1 } else { 0 }, maintenant_ms()));
     noter(format!("parole {}", v));
-    // la voix a fini et la barre n'a plus le focus : elle s'efface au bout de 6 s
-    if !v && VISIBLE.load(Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_secs(6));
-            let focus = fenetre().map(|w| w.is_focused().unwrap_or(false)).unwrap_or(true);
-            if !FEN.lock().unwrap().parle && !moteur::etat_libre().0 && !focus {
-                let _ = app().run_on_main_thread(cacher);
-            }
-        });
+    // la voix a fini et la barre n'a pas le clavier : elle s'efface au bout de 6 s
+    if !v && VISIBLE.load(Ordering::SeqCst) && !moteur::etat_libre().0 {
+        fenetres::partir_bientot(6000);
     }
 }
 #[tauri::command]
@@ -500,7 +554,12 @@ async fn voix(t: String) -> Option<String> {
 #[tauri::command]
 async fn config() -> Value {
     let liste: Vec<Value> = VOIX.iter().map(|v| json!({ "id": v.id, "nom": v.nom, "desc": v.desc })).collect();
-    json!({ "raccourci": FEN.lock().unwrap().raccourci, "voixActive": conf_bool("voixActive", true), "voix": conf_str("voix"), "liste": liste, "qwenPret": false })
+    let ecoute = tauri::async_runtime::spawn_blocking(|| PYTHON.is_some()).await.unwrap_or(false);
+    json!({
+        "raccourci": FEN.lock().unwrap().raccourci, "voixActive": conf_bool("voixActive", true), "voix": conf_str("voix"), "liste": liste, "qwenPret": false,
+        "appel": conf_bool("appel", false), "appelPossible": ecoute && appel::possible(), "ecoutePossible": ecoute,
+        "icone": conf_bool("icone", false), "iconeOpacite": conf_num("iconeOpacite", 10.0), "taches": conf_bool("taches", true),
+    })
 }
 #[tauri::command]
 async fn voix_essai(id: String) -> Option<String> {
@@ -625,9 +684,9 @@ pub fn construire_menu() {
                 m.append(&PredefinedMenuItem::separator(&a2)?)?;
             }
             m.append(&MenuItem::with_id(&a2, "ouvrir", format!("Ouvrir ({})", racc), true, None::<&str>)?)?;
-            m.append(&MenuItem::with_id(&a2, "voix", "Choisir la voix…", true, None::<&str>)?)?;
+            m.append(&MenuItem::with_id(&a2, "voix", "Réglages…", true, None::<&str>)?)?;
             m.append(&MenuItem::with_id(&a2, "nouvelle", "Nouvelle conversation", true, None::<&str>)?)?;
-            m.append(&CheckMenuItem::with_id(&a2, "coucou", "Petit Claude à l'ouverture", true, conf_bool("coucou", true), None::<&str>)?)?;
+            m.append(&CheckMenuItem::with_id(&a2, "coucou", "Mini salue à l'ouverture", true, conf_bool("coucou", true), None::<&str>)?)?;
             m.append(&PredefinedMenuItem::separator(&a2)?)?;
             if !distant::lien().is_empty() {
                 m.append(&MenuItem::with_id(&a2, "lien", "Copier le lien du téléphone", true, None::<&str>)?)?;
@@ -644,6 +703,8 @@ pub fn construire_menu() {
 }
 
 pub fn quitter_app() {
+    fenetres::quitter();
+    appel::arreter();
     moteur::quitter();
     distant::arreter_dictee();
     if let Some(a) = APP.get() {
@@ -662,7 +723,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
-            taille, demander, arreter, nouvelle, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
+            taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
             voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
             montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer
         ])
@@ -703,13 +764,7 @@ fn main() {
                         std::thread::spawn(maj::installer);
                     }
                     "ouvrir" => montrer(),
-                    "voix" => {
-                        montrer();
-                        std::thread::spawn(|| {
-                            std::thread::sleep(Duration::from_millis(350));
-                            emettre("panneau-voix", Value::Null);
-                        });
-                    }
+                    "voix" => ouvrir_reglages(),
                     "nouvelle" => {
                         std::thread::spawn(moteur::nouvelle);
                     }
@@ -734,12 +789,16 @@ fn main() {
 
             if let Some(w) = h.get_webview_window("main") {
                 let _ = w.set_always_on_top(true);
-                w.on_window_event(|ev| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+                w.on_window_event(|ev| match ev {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         cacher();
                     }
+                    tauri::WindowEvent::Focused(true) => fenetres::taches_devant(),
+                    _ => {}
                 });
+                autoriser_micro(&w);
+                fenetres::demarrer(&w);
             }
 
             distant::demarrer();
@@ -755,6 +814,16 @@ fn main() {
             surveiller_focus();
             maj::demarrer();
             demarrage_auto();
+            appel::regler();
+            // « Hey Claude » actif : on lui parle, donc la reconnaissance vocale l'attend déjà prête
+            if conf_bool("appel", false) && appel::possible() {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(20));
+                    if memoire_libre() > 4 << 30 {
+                        distant::prechauffer_dictee();
+                    }
+                });
+            }
             // auto-test (développement) : un script joué dans la page
             if let Ok(f) = std::env::var("HEY_CLAUDE_TEST_JS") {
                 if let (Ok(js), Some(w)) = (std::fs::read_to_string(f), h.get_webview_window("main")) {

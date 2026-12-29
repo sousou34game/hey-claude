@@ -5,6 +5,7 @@ import { lire, noter, stats } from './base.ts'
 import { COPILOTE_MAX_CARTE, COPILOTE_MAX_LIGNES, SYSTEME_COPILOTE } from './textes.ts'
 import { carteAJour } from './cartes.ts'
 import { lireChantier } from './chantier.ts'
+import { fichierDeStyle } from './design.ts'
 
 // ───────── n°11 : le copilote de contexte ─────────
 export async function projetDuMessage($: $, texte: string) {
@@ -43,6 +44,7 @@ export async function copilote($: $, texte: string, contexteConv: string): Promi
   let budget = COPILOTE_MAX_LIGNES
   for (const x of ex) {
     if (!x || typeof x.f !== 'string' || budget <= 0) continue
+    if (E.design && fichierDeStyle(x.f)) continue // tout le CSS de la page est déjà donné
     const abs = `${racine}/${x.f.replace(/^\.?\//, '')}`
     if (!(await $.fs.exists(abs))) continue
     const st = await $.fs.stat(abs)

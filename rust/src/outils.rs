@@ -217,6 +217,13 @@ pub fn type_mime(f: &Path) -> &'static str {
     }
 }
 
+/// Mémoire vive encore libre, en octets.
+pub fn memoire_libre() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullAvailPhys } else { u64::MAX }
+}
+
 /// Image (n'importe quel format) → vignette JPEG en data URL, 900 px de large au plus.
 pub fn vignette(img: &image::DynamicImage) -> String {
     use base64::Engine;

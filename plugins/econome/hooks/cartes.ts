@@ -6,7 +6,7 @@ import { lire, noter, statut } from './base.ts'
 import { leconsPour } from './lecons.ts'
 import { chantierDuProjet } from './chantier.ts'
 import { noterAuteur, prevoirControle } from './controles.ts'
-import { choisirEntree, consignePage, entreesDe, pageEntiere } from './page.ts'
+import { choisirEntree, consignePage, entreesDe, pageEntiere, resumerPage, routeDe, type Page } from './page.ts'
 
 export const MARQUEURS_PROJET = ['.git', 'package.json', 'index.html', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'project.godot', 'default.project.json']
 
@@ -173,26 +173,47 @@ export async function touchesParScript($: $, cmd: string, cwd: string, debut: nu
   return notes
 }
 
-// ───────── v0.9.1 : la page entière, dès que le design porte sur un projet connu ─────────
-function disque($: $) { return { lire: (p: string) => lire($, p), existe: async (p: string) => { try { return await $.fs.exists(p) } catch { return false } } } }
+// ───────── la page, dès que le design porte sur un projet connu : tout son CSS et le sommaire du reste, prêts à lire (v0.11) ─────────
+function disque($: $) {
+  const lus = new Map<string, Promise<string>>()
+  return {
+    lire: (p: string) => { let x = lus.get(p); if (!x) lus.set(p, x = lire($, p)); return x },
+    existe: async (p: string) => { try { return await $.fs.exists(p) } catch { return false } },
+  }
+}
+async function preparerPage($: $, racine: string, entree: string): Promise<{ page: Page; dehors: string[]; car: number }> {
+  const d = disque($)
+  const page = await pageEntiere(d, racine, entree)
+  const r = await resumerPage(d, page)
+  const nom = `${nomProjet(/^(web|site|app|front(end)?|client)$/i.test(racine.split('/').pop()!) ? racine.split('/').slice(-2).join('-') : racine)}-${routeDe(entree).replace(/[^\p{L}\p{N}]+/gu, '-') || 'accueil'}`
+  const ecrits: [string, string][] = [
+    ...r.styles.map((t, i): [string, string] => [f(`pages/${nom}-css${r.styles.length > 1 ? `-${i + 1}` : ''}.md`), `TOUT LE CSS de ${entree}${r.styles.length > 1 ? `, partie ${i + 1} sur ${r.styles.length}` : ''} (${racine}/). Une règle par ligne, précédée de son numéro de ligne dans le fichier.\n${t}\n`]),
+    [f(`pages/${nom}-sommaire.md`), `SOMMAIRE de ce que ${entree} affiche (${racine}/), dans l'ordre où la page l'appelle. Par ligne : numéro de ligne, balise ou composant, classes, #id, →lien, "texte". × devant : répété par une boucle ; ×3 derrière : trois à la suite.\n${r.sommaire}\n`],
+  ]
+  for (const [chemin, texte] of ecrits) await $.fs.write(chemin, texte)
+  page.lire = ecrits.map(x => x[0])
+  return { page, dehors: r.dehors, car: ecrits.reduce((q, x) => q + x[1].length, 0) }
+}
 export async function donnerPage($: $, racine: string, texte = ''): Promise<string[]> {
   if (!racine) return []
   const avant = E.page && cle(E.page.racine) === cle(racine) ? E.page.entree : ''
-  if (!E.page) E.page = { racine, entree: '', fichiers: [], reste: [] } // deux outils en même temps : une seule recherche
+  if (!E.page) E.page = { racine, entree: '', fichiers: [] } // deux outils en même temps : une seule recherche
   const acc = { fichiers: [] as Trouve[], mtimeMax: 0 }
   await parcourir($, racine, '', 0, acc)
   const recents = E.recents.filter(x => cle(x).startsWith(cle(racine) + '/')).map(x => slash(x).slice(racine.length + 1))
   const entree = choisirEntree(texte, entreesDe(acc.fichiers.map(x => x.chemin)), avant, recents)
   if (!entree || entree === avant) return []
-  E.page = await pageEntiere(disque($), racine, entree)
+  const { page, dehors, car } = await preparerPage($, racine, entree)
+  E.page = page
   E.pageRappelee = false
-  void noter($, `PAGE ${nomProjet(racine)}/${entree} : ${E.page.fichiers.length} fichiers, ${Math.round(E.page.fichiers.reduce((a, x) => a + x.car, 0) / 1000)}k car. à lire en entier`)
-  const c = consignePage(E.page, E.pageLue)
+  void noter($, `PAGE ${nomProjet(racine)}/${entree} : ${page.fichiers.length} fichiers, ${Math.round(page.fichiers.reduce((a, x) => a + x.car, 0) / 1000)}k car. → ${Math.round(car / 1000)}k car. à lire (tout le CSS + sommaire)`)
+  const c = consignePage(page, E.pageLue, dehors)
   return c ? [c] : []
 }
-// après une compaction, plus rien n'est lu : la liste est refaite sur le disque et redonnée en entier
+// après une compaction, plus rien n'est lu : le résumé est refait sur le disque et redonné
 export async function redonnerPage($: $): Promise<string> {
   if (!E.page?.entree) return ''
-  try { E.page = await pageEntiere(disque($), E.page.racine, E.page.entree) } catch { /* l'ancienne liste fera l'affaire */ }
-  return consignePage(E.page, E.pageLue)
+  let dehors: string[] = []
+  try { const x = await preparerPage($, E.page.racine, E.page.entree); E.page = x.page; dehors = x.dehors } catch { /* les anciens fichiers feront l'affaire */ }
+  return consignePage(E.page, E.pageLue, dehors)
 }

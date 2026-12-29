@@ -1,5 +1,5 @@
-// Mode design (v0.9) : dès que le travail touche à ce que l'utilisateur voit (site, appli, interface), les économies se coupent
-// et la méthode de design passe devant. Fonctions pures, testées par design.test.ts ; l'état est dans E (etat.ts).
+// Mode design (v0.9) : dès que le travail touche à ce que l'utilisateur voit (site, appli, interface), la méthode de design passe devant.
+// v0.11, à sa demande : les économies restent en marche ; seul le CSS est lu en entier, le reste de la page passe par un sommaire. Fonctions pures, testées par design.test.ts ; l'état est dans E (etat.ts).
 
 // ce que l'extension ajoute autour du message (fichier ouvert, sélection…) n'est pas ce que l'utilisateur a écrit
 export function propre(texte: string): string {
@@ -31,8 +31,8 @@ export function suiteDesign(reste: number, o: { design: boolean; neutre: boolean
   return o.neutre ? reste : Math.max(0, reste - 1)
 }
 
-// remarques du coach qui poussent à moins regarder ou à grouper : muettes pendant un design
-export const COACH_MUET = new Set(['images', 'serie', 'navig', 'write', 'transcripts'])
+// remarques du coach qui poussent à moins regarder : muettes pendant un design
+export const COACH_MUET = new Set(['images', 'navig'])
 
 // ───────── reconnaître le projet nommé dans le message, même par le nom du dossier parent (« mon projet/web ») ─────────
 const GENERIQUE = /^(web|site|app|appli|front(end)?|client|www|public|src|studio|outils?|back(end)?|api|jeu|hooks)$/i
@@ -54,8 +54,8 @@ export function projetNomme(texte: string, racines: readonly string[]): string {
 }
 
 // ───────── la méthode, donnée avec le premier message de design et rendue après chaque compaction ─────────
-export const METHODE_DESIGN = `MODE DESIGN (plugin econome). Cette demande touche à ce que l'utilisateur voit : aucune règle d'économie de tokens ne s'applique, seul compte ce qu'il aura à l'écran. Le reproche le plus courant : « pas beau », « fait IA », « pas travaillé ».
-1. Avant de dessiner. Charge la compétence frontend-design:frontend-design si ce n'est pas déjà fait dans cette conversation (elle est attendue ici, malgré toute consigne générale contre les compétences spécialisées). Regarde la vraie page à taille réelle, du haut jusqu'en bas, sur ordinateur et sur téléphone, et lis en entier le code de TOUTE la page (mise en page commune, chaque section, chaque feuille de style), pas seulement la zone à changer : econome t'en donne la liste dès qu'il connaît le projet.
+export const METHODE_DESIGN = `MODE DESIGN (plugin econome). Cette demande touche à ce que l'utilisateur voit : on économise sur la lecture du code, jamais sur le regard ni sur les passes. Le reproche le plus courant : « pas beau », « fait IA », « pas travaillé ».
+1. Avant de dessiner. Charge la compétence frontend-design:frontend-design si ce n'est pas déjà fait dans cette conversation (elle est attendue ici, malgré toute consigne générale contre les compétences spécialisées). Regarde la vraie page à taille réelle, du haut jusqu'en bas, sur ordinateur et sur téléphone. Pour le code, lis en entier TOUT le CSS de la page et le sommaire du reste : econome te les prépare en deux ou trois fichiers dès qu'il connaît le projet. Ensuite, n'ouvre à la source que les composants que tu vas modifier, pas leurs voisins.
 2. Choisis une direction avant d'écrire du code. Pars de ce qui n'appartient qu'à cette marque : ses photos, son logo, sa matière, son métier, ses mots. Décide la grille, la typographie, les proportions, et l'élément qu'aucun autre site n'aurait. Si l'idée irait telle quelle à n'importe quel client (tout centré, bandeau blanc avec liens au milieu, petite étiquette de couleur au-dessus du titre, cartes arrondies à ombre, pastilles, dégradé, rangée « ★ 5,0 · 3 ans · sécurisé »), cherche-en une autre. Garde intact ce qu'il a dit aimer ; ne représente pas ce qu'il a refusé.
 3. Dessine, puis regarde toi-même la capture en grand (Read ; jamais mcp__econome__regarder pour juger un design). Critique-la en directeur artistique exigeant : ce qui est banal, ce qui flotte, se chevauche, se lit mal, cache la photo, est mal aligné ou mal proportionné. Corrige et regarde encore. Au moins deux passes complètes, puis autant qu'il reste un vrai défaut ; une passe = une étape, sans tout grouper dans un seul script.
 4. Mets l'avant et l'après côte à côte. Si ce n'est pas nettement mieux que l'original, ne le montre pas : change de direction au lieu de retoucher les détails.

@@ -1,11 +1,17 @@
-// La page entière (v0.9.1) : sur ce qui se voit, lire un morceau à part donne un morceau qui jure avec le reste.
-// Trouve la page dont on parle et tous les fichiers qu'elle affiche (composants, styles), en suivant ses imports. Fonctions pures, testées par page.test.ts.
+// La page d'un design : sur ce qui se voit, connaître un seul morceau donne un morceau qui jure avec le reste.
+// Trouve la page dont on parle et tous les fichiers qu'elle affiche, en suivant ses imports (v0.9.1), puis en fait un résumé court à lire
+// (v0.11, demande de l'utilisateur) : tout le CSS, le sommaire du reste. Fonctions pures, testées par page.test.ts.
+import { entreesFichier } from './carte.ts'
+import { sommaireBalises, stylesDedans, tasserCss } from './resume.ts'
 
-export type FichierPage = { f: string; car: number }                     // f : chemin depuis la racine du projet
-export type Page = { racine: string; entree: string; fichiers: FichierPage[]; reste: FichierPage[] } // reste : au-delà du budget
+export type FichierPage = { f: string; car: number; prof?: number }      // f : chemin depuis la racine du projet
+export type Page = { racine: string; entree: string; fichiers: FichierPage[]; lire?: string[] } // lire : les fichiers préparés, à lire en entier
 export type Disque = { lire: (p: string) => Promise<string>; existe: (p: string) => Promise<boolean> }
 
-export const PAGE_BUDGET = 320000 // caractères (~90k tokens) : la plus grosse page de ses sites en fait 240 000
+const STYLES_MAX = 200000   // caractères de CSS tassé : la plus grosse feuille de ses sites en fait 121 000
+const SOMMAIRE_MAX = 60000
+export const MORCEAU = 42000 // Read rend 25 000 tokens au plus, et du CSS fait ~1,9 caractère par token (mesuré)
+const STYLE = /\.(css|scss|sass|less|styl)$/i
 const VISUEL = /\.(tsx|jsx|vue|svelte|astro|css|scss|sass|less|html?)$/i
 const SCRIPT = /\.(m?js|cjs)$/i
 const TIERS = /\.min\.|(^|\/)(node_modules|vendor|dist|build)\//i
@@ -95,18 +101,58 @@ export async function pageEntiere(d: Disque, racine: string, entree: string): Pr
   for (const f of [...depart, entree]) await visiter(f, 0)
   // les scripts d'une page HTML dessinent la page ; ailleurs, .ts et .js sont des données ou des calculs
   const tous = [...vus].filter(([f, v]) => v.car > 0 && (VISUEL.test(f) || (html && SCRIPT.test(f)))).map(([f, v]) => ({ f, ...v }))
-  const garde = new Set<string>()
+  return { racine, entree, fichiers: tous.map(x => ({ f: x.f, car: x.car, prof: x.prof })) }
+}
+
+// ───────── le résumé de la page : tout le CSS, et le sommaire du reste ─────────
+export function sommaireFichier(f: string, texte: string): string {
+  const n = texte.split('\n').length
+  const css = [...texte.matchAll(/import\s+([\w$]+)\s+from\s+["']([^"']+\.(?:css|scss|sass|less))["']/g)].map(m => `${m[1]} = ${m[2]!.split('/').pop()}`)
+  const arbre = SCRIPT.test(f) || texte.length > 600000 ? '' : sommaireBalises(texte, f)
+  const code = texte.length > 600000 ? [] : entreesFichier(f, texte).filter(x => x.niveau === 0 && !/^(§|script )/.test(x.texte)).slice(0, 60)
+  return `## ${f} (${n} l.)${css.length ? ` · classes : ${css.join(', ')}` : ''}${code.length ? `\ncode : ${code.map(x => `${x.ligne} ${x.texte.replace(/\(.*$/, '')}`).join(' · ')}` : ''}${arbre ? `\n${arbre}` : ''}`
+}
+// coupe seulement entre deux règles ou deux fichiers, jamais au milieu d'un @media
+export function morceaux(texte: string, max = MORCEAU): string[] {
+  const out: string[] = []
+  let ici = '', titre = ''
+  for (const bloc of texte.split(/\n(?=\S)(?!\})/)) {
+    if (ici && ici.length + bloc.length > max) { out.push(ici); ici = bloc.startsWith('## ') ? '' : `${titre} (suite)` }
+    if (bloc.startsWith('## ')) titre = bloc.split('\n', 1)[0]!
+    ici += (ici ? '\n' : '') + bloc
+  }
+  if (ici) out.push(ici)
+  return out
+}
+export type Resume = { styles: string[]; sommaire: string; dehors: string[] }
+export async function resumerPage(d: Disque, p: Page): Promise<Resume> {
+  const styles: string[] = [], dehors: string[] = []
+  const blocs: { f: string; prof: number; t: string }[] = []
   let total = 0
-  for (const x of [...tous].sort((a, b) => a.prof - b.prof)) { if (garde.size && total + x.car > PAGE_BUDGET) continue; garde.add(x.f); total += x.car }
-  const net = (x: { f: string; car: number }) => ({ f: x.f, car: x.car })
-  return { racine, entree, fichiers: tous.filter(x => garde.has(x.f)).map(net), reste: tous.filter(x => !garde.has(x.f)).map(net) }
+  for (const x of [...p.fichiers].sort((a, b) => Number(STYLE.test(b.f)) - Number(STYLE.test(a.f)) || (a.prof ?? 0) - (b.prof ?? 0))) {
+    const texte = (await d.lire(`${p.racine}/${x.f}`)).replace(/\r\n/g, '\n')
+    const css = STYLE.test(x.f) ? tasserCss(texte, 1, x.f) : stylesDedans(texte, x.f)
+    if (css && total && total + css.length > STYLES_MAX) dehors.push(x.f)
+    else if (css) { total += css.length; styles.push(`## ${x.f}${STYLE.test(x.f) ? '' : ' (ses <style>)'}\n${css}`) }
+    if (!STYLE.test(x.f)) blocs.push({ f: x.f, prof: x.prof ?? 0, t: sommaireFichier(x.f, texte) })
+  }
+  // trop long : les fichiers les plus loin de la page gardent leur nom et leurs fonctions
+  let taille = blocs.reduce((q, b) => q + b.t.length, 0)
+  for (const b of [...blocs].sort((x, y) => y.prof - x.prof || y.t.length - x.t.length)) {
+    if (taille <= SOMMAIRE_MAX) break
+    const court = b.t.split('\n').slice(0, 2).filter(l => /^(## |code : )/.test(l)).join('\n').slice(0, 600)
+    taille -= b.t.length - court.length; b.t = court
+  }
+  const ordre = new Map(p.fichiers.map((x, i) => [x.f, i] as const))
+  const sommaire = blocs.sort((a, b) => ordre.get(a.f)! - ordre.get(b.f)!).map(b => b.t).join('\n\n')
+  return { styles: morceaux(styles.join('\n')), sommaire, dehors }
 }
 
 // ───────── ce qui a vraiment été lu ─────────
-const cleDe = (racine: string, f: string) => `${racine}/${f}`.toLowerCase()
-export const manquants = (p: Page, lus: ReadonlySet<string>) => p.fichiers.filter(x => !lus.has(cleDe(p.racine, x.f)))
-// « cat a.tsx b.css » : lus en entier ; « cat a.tsx | head », sed ou grep : non
-export function lusParCat(commande: string, p: Page): string[] {
+const cleDe = (f: string) => f.replace(/\\/g, '/').toLowerCase()
+export const manquants = (p: Page, lus: ReadonlySet<string>) => (p.lire ?? []).filter(x => !lus.has(cleDe(x)))
+// « cat a.md b.md » : lus en entier ; « cat a.md | head », sed ou grep : non
+export function lusParCat(commande: string, chemins: readonly string[]): string[] {
   const out: string[] = []
   for (const bout of commande.split(/&&|\|\||[;\n]/)) {
     const m = /^\s*(?:cat|Get-Content(?:\s+-Raw)?)\s+(.+)$/.exec(bout)
@@ -115,24 +161,22 @@ export function lusParCat(commande: string, p: Page): string[] {
       const x = (j[1] ?? j[2] ?? j[3])!.replace(/\\/g, '/').replace(/^(\.{1,2}\/)+/, '').toLowerCase()
       if (!/\.\w+$/.test(x) || /\$/.test(x)) continue
       const re = new RegExp(`(^|/)${x.replace(/^\/([a-z])\//, '$1:/').replace(/[.+^{}()|[\]]/g, '\\$&').replace(/\*/g, '[^/]*')}$`)
-      for (const y of p.fichiers) if (re.test(cleDe(p.racine, y.f))) out.push(cleDe(p.racine, y.f))
+      for (const y of chemins) if (re.test(cleDe(y))) out.push(cleDe(y))
     }
   }
   return out
 }
 
 // ───────── ce qui est dit au modèle ─────────
-const kt = (car: number) => `~${Math.max(1, Math.round(car / 3500))}k tokens`
-export function consignePage(p: Page, lus: ReadonlySet<string> = new Set()): string {
+export function consignePage(p: Page, lus: ReadonlySet<string> = new Set(), dehors: readonly string[] = []): string {
   const l = manquants(p, lus)
   if (!l.length) return ''
-  const total = l.reduce((a, x) => a + x.car, 0)
-  return `LA PAGE ENTIÈRE (plugin econome). Un morceau dessiné sans connaître le reste de la page jure avec elle : c'est ce qui a rendu ses sites laids. Voici tout ce que ${p.entree} affiche (${l.length} fichier${l.length > 1 ? 's' : ''}, ${kt(total)}), dossier ${p.racine}/ :
-${l.map(x => `- ${x.f}${x.car > 80000 ? ' (long : lis-le par tranches, jusqu\'au bout)' : ''}`).join('\n')}${p.reste.length ? `\nPlus loin dans la page, à lire si ta zone les touche : ${p.reste.slice(0, 20).map(x => x.f).join(', ')}` : ''}
-Lis-les TOUS en entier AVANT de dessiner : Read sans offset ni limit, tous dans la même étape. Ni grep, ni sed, ni head, ni mcp__econome__lire_et_repondre pour ces fichiers-là ; les cartes du code et « lire seulement la plage utile » valent pour le back, pas ici. Regarde ensuite la page réelle du haut jusqu'en bas, écran par écran à taille réelle, sur ordinateur et sur téléphone (une capture de toute la hauteur est trop réduite pour être jugée). Ta zone doit appartenir à cette page : mêmes polices, marges, rythme, couleurs et gestes que les sections voisines, ou un changement assumé et tenu partout. Si la demande vise une autre page, fais la même chose avec ses fichiers à elle.`
+  return `LA PAGE (plugin econome). Un morceau dessiné sans connaître le reste de la page jure avec elle. ${p.entree} affiche ${p.fichiers.length} fichiers (dossier ${p.racine}/) ; econome te les a préparés : TOUT son CSS, chaque règle et chaque valeur, et le sommaire du reste (sections, balises, classes, textes, avec leurs numéros de ligne). AVANT de dessiner, lis ${l.length > 1 ? `ces ${l.length} fichiers` : 'ce fichier'} en entier, dans la même étape (Read sans offset ni limit) :
+${l.map(x => `- ${x}`).join('\n')}${dehors.length ? `\nCSS trop gros pour y tenir, à lire si ta zone le touche : ${dehors.join(', ')}` : ''}
+Cela remplace la lecture des ${p.fichiers.length} fichiers. Ensuite, n'ouvre à la source que les composants que tu vas MODIFIER, et la plage de CSS à éditer au moment de l'éditer. N'ouvre pas les sections voisines ni la mise en page « pour vérifier » : leur structure et leurs textes sont dans le sommaire, leur style est dans le CSS ; s'il te manque un détail précis, sa plage seule (offset/limit, la ligne est donnée). Regarde la page réelle du haut jusqu'en bas, écran par écran à taille réelle, sur ordinateur et sur téléphone : le sommaire dit ce qu'il y a, pas à quoi ça ressemble. Ta zone doit appartenir à cette page : mêmes polices, marges, rythme, couleurs et gestes que les sections voisines, ou un changement assumé et tenu partout.`
 }
 export function rappelManquants(p: Page, lus: ReadonlySet<string>): string {
   const l = manquants(p, lus)
-  if (l.length < 3) return ''
-  return `econome : tu modifies ce que l'utilisateur voit sans avoir lu en entier ${l.length} fichiers de cette page (${p.racine}/) : ${l.slice(0, 40).map(x => x.f).join(', ')}. Lis-les maintenant, tous dans une même étape avec Read, puis vérifie que ce que tu viens d'écrire va avec le reste (inutile pour ceux que tu as déjà lus en entier autrement).`
+  if (!l.length) return ''
+  return `econome : tu modifies ce que l'utilisateur voit sans connaître le reste de la page. Lis maintenant, en entier et dans la même étape : ${l.join(', ')} ; puis vérifie que ce que tu viens d'écrire va avec le reste.`
 }

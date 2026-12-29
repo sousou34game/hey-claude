@@ -4,11 +4,12 @@ Claude Code au clavier **et à la voix**, sur Windows, en un raccourci.
 
 Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres projets GitHub portent le même nom, sans lien avec celui-ci).
 
-- **Ctrl + Espace** : un logo Claude animé et une barre de saisie apparaissent en bas de l'écran.
-- Claude répond **à voix haute** avec une voix naturelle (voix neuronales Microsoft Edge, rien à installer), et le texte s'affiche en fondu, au rythme de la voix.
+- **Ctrl + Espace** : une petite barre apparaît en bas de l'écran. Écris, ou clique sur « Parler ».
+- **Plein écran** : tout le reste devient flou, la conversation est à gauche, et à droite tu vois ce que Claude regarde, où il en est et les fichiers qu'il a créés.
+- **Uniquement à la voix, si tu veux** : dis « Hey Claude » (à activer dans les réglages), parle normalement, Claude répond **à voix haute** avec une voix naturelle (voix neuronales Microsoft Edge). Tu peux lui couper la parole.
+- Quand Claude utilise la souris, la barre se fait toute petite et **Mini**, un petit soleil, montre où il clique et dit ce qu'il fait.
+- Une **icône presque invisible** (10 % d'opacité, réglable) peut rester à l'écran ; elle s'éclaire quand Claude travaille.
 - Glisse un fichier dans la barre, ou colle une image (Ctrl + V) : il est joint à ta demande.
-- Barre fermée pendant que Claude travaille ? Une notification arrive quand il a fini (clic = la barre se rouvre).
-- Le bouton 🧠 montre son raisonnement et ses actions en direct.
 - Depuis le téléphone : la web app mobile pilote Hey Claude à distance.
 - Livrée avec deux plugins Claude Code :
   - **econome** : économise les tokens (cartes du code, choix automatique du modèle et de l'effort, compaction) ;

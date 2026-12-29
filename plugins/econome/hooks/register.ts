@@ -9,7 +9,7 @@ import { LOOK, lancerNode, lire, memoriser, noter, popup, statut } from './base.
 import { filtrerCompetences, pyramide, raccourcirMcp, regles } from './textes.ts'
 import { demarrer, donnerPage, projetsConnus, racineDe, reperesDuProjet, retenirDuree, retenirPlages, toucher, touchesParScript } from './cartes.ts'
 import { consolider, leconDuMessage, recettes } from './lecons.ts'
-import { estInterface, lusParCat, rappelManquants } from './page.ts'
+import { estInterface, lusParCat, rappelManquants, sommaireFichier } from './page.ts'
 import { copilote, utiliserCopilote } from './copilote.ts'
 import { lireEtRepondre, livrer, rechercher, regarder, souvenir } from './annexes.ts'
 import { coach } from './coach.ts'
@@ -82,19 +82,19 @@ export const register: Register = on => {
     if (!trivial(propre(e.text))) E.derniereDemande = propre(e.text).slice(0, 6000)
     if (!E.tourEnCours) { E.debutTour = Date.now(); E.pasTour = 0; nouveauTourControles() }
     const [conclusion, chantier, u] = await Promise.all([conclusionPrecedente($), lireChantier($), $.session.usage()])
-    // v0.9 : mode design — les économies se coupent dès que le travail touche à ce qu'il voit
+    // v0.9 : mode design, dès que le travail touche à ce qu'il voit
     const ecrit = propre(e.text), design = demandeDesign(ecrit), dejaDesign = E.design > 0
     E.design = suiteDesign(E.design, { design, neutre: trivial(ecrit) || court(ecrit) })
     if (E.design && !dejaDesign) {
       void noter($, `DESIGN allumé « ${ecrit.slice(0, 80).replace(/\n/g, ' ')} »`)
-      void popup($, { genre: 'carnet', titre: 'Mode design', texte: 'économies coupées : page lue en entier, réflexion maximale, aucune image oubliée' })
+      void popup($, { genre: 'carnet', titre: 'Mode design', texte: 'tout le CSS lu, le reste en sommaire, réflexion maximale' })
     } else if (!E.design && dejaDesign) { E.methodeDonnee = false; void noter($, 'DESIGN éteint') }
     const d = E.decision = decider(e.text, E.decision, { images: !!e.attachments?.length, design: E.design > 0, enCours: E.tourEnCours })
     void noter($, `DECISION ${d.effort} ctx=${u.context.tokens ?? 0} « ${ecrit.slice(0, 60).replace(/\n/g, ' ')} » → ${d.raison}`)
     if (conclusion) await $.fs.write(fc('conclusion'), '')
 
     const vraiTravail = !trivial(ecrit) && ecrit.length > 12 && !(court(ecrit) && d.raison.startsWith('message court'))
-    if (vraiTravail && rang(d.effort) >= rang('high') && !E.design && copiloteAllume()) {
+    if (vraiTravail && rang(d.effort) >= rang('high') && copiloteAllume()) {
       $.clock.after(0, () => { void copilote($, e.text, chantier || avantProjet).then(c => { if (c && E.tourId === tour) E.copieEnAttente = c }).catch(err => $.ui.log(`econome: copilote : ${err}`)) })
     }
     if (!trivial(ecrit)) $.clock.after(0, () => { void leconDuMessage($, ecrit, conclusion, chantier) })
@@ -111,7 +111,7 @@ export const register: Register = on => {
       // ses règles et ses refus sur ce projet, AVANT de dessiner (avant : seulement après la première modification)
       try { const rac = projetNomme(ecrit, await projetsConnus($))
         if (rac) ajouts.push(...(await reperesDuProjet($, nomProjet(rac))))
-        // la page dont il parle, avec tout ce qu'elle affiche : un design ne se fait pas sur des bouts de code
+        // la page dont il parle : tout son CSS et le sommaire de ce qu'elle affiche
         ajouts.push(...(await donnerPage($, rac || E.projetActif || (E.projets.length === 1 ? E.projets[0]! : ''), ecrit))) } catch (err) { $.ui.log(`econome: design : ${err}`) }
       if (!E.methodeDonnee) { E.methodeDonnee = true; ajouts.push(METHODE_DESIGN) }
     }
@@ -204,7 +204,7 @@ export const register: Register = on => {
     if (EXTENSIONS.test(chemin) && e.offset === undefined && e.limit === undefined) {
       const kd = `${e.agentId ?? ''}|${kc}`
       if (E.demandesEntieres.has(kd)) { E.demandesEntieres.delete(kd); T.lecture.redemandees++ }
-      else if (!E.design && lectureAllumee()) {
+      else if (!fichierDeStyle(chemin) && lectureAllumee()) { // une feuille de style se lit toujours en entier
         const texte = await lire($, chemin)
         const n = texte.split(/\r?\n/).length
         if (n > LECTURE_GROSSE) {
@@ -212,7 +212,7 @@ export const register: Register = on => {
           if (r.deny !== undefined || r.isError) return r
           E.demandesEntieres.add(kd)
           T.lecture.limitees++
-          return { ...r, context: [...(r.context ?? []), `econome : ${chemin} fait ${n} lignes ; seules les ${LECTURE_DEBUT} premières sont lues. Plan du fichier (ligne élément) pour viser la bonne plage avec offset/limit — redemande le fichier sans offset/limit seulement s'il te le faut en entier :\n${planFichier(chemin, texte)}`] }
+          return { ...r, context: [...(r.context ?? []), `econome : ${chemin} fait ${n} lignes ; seules les ${LECTURE_DEBUT} premières sont lues. Plan du fichier (ligne élément) pour viser la bonne plage avec offset/limit — redemande le fichier sans offset/limit seulement s'il te le faut en entier :\n${estInterface(chemin) ? sommaireFichier(chemin, texte) : planFichier(chemin, texte)}`] }
         }
       }
     }
@@ -308,7 +308,7 @@ export const register: Register = on => {
       void statut($)
     }
 
-    // v0.9.1 : la page entière. Projet pas nommé dans le message : reconnu au premier fichier ou dossier ouvert
+    // la page. Projet pas nommé dans le message : reconnu au premier fichier ou dossier ouvert
     if (E.design && r.deny === undefined && !r.isError) {
       try {
         if (!E.page) {
@@ -318,10 +318,10 @@ export const register: Register = on => {
         }
         if (E.page?.entree) {
           const page = E.page, sortie = (r.result as { stdout?: unknown } | undefined)?.stdout
-          if (shell && typeof sortie === 'string' && sortie.length < 95000) for (const x of lusParCat(commande, page)) E.pageLue.add(x)
+          if (shell && typeof sortie === 'string' && sortie.length < 95000) for (const x of lusParCat(commande, page.lire ?? [])) E.pageLue.add(x)
           if (!E.pageRappelee && [...E.tourFichiers].some(x => estInterface(x) && cle(x).startsWith(cle(page.racine) + '/'))) {
             const m = rappelManquants(page, E.pageLue)
-            if (m) { E.pageRappelee = true; notes.push(m); void noter($, 'PAGE : modifiée sans avoir été lue en entier, rappel') }
+            if (m) { E.pageRappelee = true; notes.push(m); void noter($, 'PAGE : modifiée sans avoir lu son résumé, rappel') }
           }
         }
       } catch (err) { $.ui.log(`econome: page : ${err}`) }

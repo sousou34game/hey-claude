@@ -54,6 +54,72 @@ pub struct Etat {
     derniere_sous: u64,
     n_capture: u64,
     echecs_rapides: u32,
+    balises: Balises,
+}
+
+/// Repères que Claude glisse dans son texte : « [[plan: ouvrir Word | écrire la lettre]] » annonce ce qu'il va faire,
+/// « [[fait: 1]] » coche. Ils deviennent des événements ; le texte affiché et lu ne les contient jamais.
+#[derive(Default)]
+pub struct Balises {
+    attente: String,
+    debut_ligne: bool, // on vient de retirer un repère : le saut de ligne qui le suit part avec lui
+}
+impl Balises {
+    fn lire(repere: &str) -> Option<Value> {
+        let (nom, reste) = repere.split_once(':')?;
+        match nom.trim().to_lowercase().as_str() {
+            "plan" => {
+                let l: Vec<&str> = reste.split('|').map(str::trim).filter(|x| !x.is_empty()).take(8).collect();
+                (!l.is_empty()).then(|| json!({ "k": "plan", "l": l }))
+            }
+            "fait" => reste.trim().parse::<u32>().ok().map(|n| json!({ "k": "coche", "n": n })),
+            _ => None,
+        }
+    }
+    fn passer(&mut self, t: &str) -> Vec<Value> {
+        self.attente.push_str(t);
+        let mut l = vec![];
+        let texte = |s: &mut Self, t: &str, l: &mut Vec<Value>| {
+            let t = if s.debut_ligne { t.trim_start_matches(['\n', '\r', ' ']) } else { t };
+            if !t.is_empty() {
+                s.debut_ligne = false;
+                l.push(json!({ "k": "texte", "t": t }));
+            }
+        };
+        loop {
+            let a = std::mem::take(&mut self.attente);
+            let Some(i) = a.find("[[") else {
+                // un « [ » tout seul à la fin est peut-être le début d'un repère
+                let coupe = if a.ends_with('[') { a.len() - 1 } else { a.len() };
+                texte(self, &a[..coupe], &mut l);
+                self.attente = a[coupe..].to_string();
+                return l;
+            };
+            texte(self, &a[..i], &mut l);
+            let suite = &a[i..];
+            if let Some(j) = suite.find("]]") {
+                match Self::lire(&suite[2..j]) {
+                    Some(v) => {
+                        l.push(v);
+                        self.debut_ligne = true;
+                    }
+                    None => texte(self, &suite[..j + 2], &mut l),
+                }
+                self.attente = suite[j + 2..].to_string();
+            } else if suite.len() > 900 || suite.contains('\n') {
+                texte(self, suite, &mut l);
+                return l;
+            } else {
+                self.attente = suite.to_string();
+                return l;
+            }
+        }
+    }
+    fn vider(&mut self) -> Option<Value> {
+        self.debut_ligne = false;
+        let t = std::mem::take(&mut self.attente);
+        (!t.is_empty()).then(|| json!({ "k": "texte", "t": t }))
+    }
 }
 
 pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
@@ -82,6 +148,7 @@ pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
         derniere_sous: 0,
         n_capture: 0,
         echecs_rapides: 0,
+        balises: Balises::default(),
     })
 });
 
@@ -545,6 +612,7 @@ pub fn demander(entree: Value) {
     ecrire(m, json!({ "type": "user", "message": { "role": "user", "content": texte } }));
     e.occupe = true;
     e.fin_recue = false;
+    e.balises = Balises::default();
     let nouvelle = e.session_id.is_none();
     if d["mobile"].as_bool().unwrap_or(false) {
         envoyer(json!({ "k": "debut", "nouvelle": nouvelle, "modele": modele, "mobile": true, "q": question }));
@@ -561,6 +629,7 @@ fn fin_tour(e: &mut Etat, code: i32) {
     m.attente += 1;
     m.en_cours = false;
     e.occupe = false;
+    e.balises.vider().into_iter().for_each(envoyer);
     ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
     noter(format!("claude fini code={} session={:?}", code, e.session_id));
     envoyer(json!({ "k": "fin" }));
@@ -568,6 +637,7 @@ fn fin_tour(e: &mut Etat, code: i32) {
     // la barre a été fermée pendant le travail : petite notification
     if !VISIBLE.load(Ordering::SeqCst) {
         let corps = Regex::new(r"(?s)```.*?```").unwrap().replace_all(&e.derniere_reponse, " ");
+        let corps = Regex::new(r"\[\[[^\]]*\]\]").unwrap().replace_all(&corps, "");
         let corps = Regex::new(r"[*#`_>]").unwrap().replace_all(&corps, "");
         let corps = Regex::new(r"\s+").unwrap().replace_all(&corps, " ").trim().to_string();
         let corps = if corps.chars().count() > 180 { corps.chars().take(177).collect::<String>() + "…" } else if corps.is_empty() { "Réponse prête.".into() } else { corps };
@@ -586,12 +656,26 @@ fn traiter(e: &mut Etat, j: &Value) {
         let ev = &j["event"];
         if ev["type"] == "content_block_delta" {
             if ev["delta"]["type"] == "text_delta" {
-                envoyer(json!({ "k": if sous { "pensee" } else { "texte" }, "t": ev["delta"]["text"] }));
+                if sous {
+                    envoyer(json!({ "k": "pensee", "t": ev["delta"]["text"] }));
+                } else {
+                    e.balises.passer(ev["delta"]["text"].as_str().unwrap_or("")).into_iter().for_each(envoyer);
+                }
             } else if ev["delta"]["type"] == "thinking_delta" {
                 envoyer(json!({ "k": "pensee", "t": ev["delta"]["thinking"] }));
             }
-        } else if ev["type"] == "content_block_start" && !sous && ev["content_block"]["type"] == "text" {
-            envoyer(json!({ "k": "bloc" }));
+        } else if ev["type"] == "content_block_start" {
+            if !sous {
+                e.balises.vider().into_iter().for_each(envoyer);
+                if ev["content_block"]["type"] == "text" {
+                    envoyer(json!({ "k": "bloc" }));
+                }
+            }
+            // il va se servir de l'écran : la barre s'efface dès maintenant, avant sa première capture
+            let nom = ev["content_block"]["name"].as_str().unwrap_or("");
+            if nom.starts_with("mcp__pilote__") {
+                crate::fenetres::pilotage();
+            }
         }
         return;
     }
@@ -600,6 +684,12 @@ fn traiter(e: &mut Etat, j: &Value) {
             let nom = b["name"].as_str().unwrap_or("");
             let entree = if b["input"].is_object() { b["input"].clone() } else { json!({}) };
             if b["type"] == "tool_use" {
+                if nom.starts_with("mcp__pilote__") || entree["subagent_type"].as_str().unwrap_or("").starts_with("pilote") {
+                    crate::fenetres::pilotage();
+                }
+                if nom == "mcp__pilote__faire" {
+                    crate::mini::suivre(b["id"].as_str().unwrap_or(""));
+                }
                 if matches!(nom, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
                     if let Some(f) = entree["file_path"].as_str() {
                         let c = resoudre(f);
@@ -648,6 +738,9 @@ fn images(e: &mut Etat, j: &Value, sous: bool) {
         if b["type"] != "tool_result" {
             continue;
         }
+        if let Some(id) = b["tool_use_id"].as_str().filter(|i| !i.is_empty()) {
+            crate::mini::finir(id);
+        }
         for c in b["content"].as_array().cloned().unwrap_or_default() {
             if c["type"] == "image" {
                 if let Some(d) = c["source"]["data"].as_str() {
@@ -695,6 +788,9 @@ fn libelle(nom: &str, i: &Value) -> String {
     let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
     let base = |p: String| p.rsplit(['\\', '/']).next().unwrap_or("").to_string();
     if let Some(o) = nom.strip_prefix("mcp__pilote__") {
+        if o == "faire" {
+            return "🖱 Mini s’en occupe".into(); // ses gestes s'affichent dessous, en direct
+        }
         if !s("note").is_empty() {
             return format!("🖱 {}", s("note"));
         }
@@ -704,6 +800,7 @@ fn libelle(nom: &str, i: &Value) -> String {
             "ecran" => "regarde l’écran",
             "elements" => "lit les boutons",
             "enchainer" => "enchaîne des actions",
+            "lire" => "lit l’écran",
             x => x,
         };
         return format!("🖱 {}", t);
@@ -711,12 +808,12 @@ fn libelle(nom: &str, i: &Value) -> String {
     match nom {
         "Bash" | "PowerShell" => format!("⌘ {}", if s("description").is_empty() { s("command").chars().take(70).collect() } else { s("description") }),
         "Read" => format!("📄 lit {}", base(s("file_path"))),
-        "Edit" | "Write" => format!("âœï¸ modifie {}", base(s("file_path"))),
+        "Edit" | "Write" => format!("✏️ modifie {}", base(s("file_path"))),
         "Grep" => format!("🔎 cherche « {} »", s("pattern")),
         "Glob" => "🔎 cherche des fichiers".into(),
         "Agent" | "Task" => format!("🤖 agent : {}", s("description")),
-        "WebSearch" => format!("ðŸŒ cherche : {}", s("query")),
-        "WebFetch" => "ðŸŒ lit une page web".into(),
+        "WebSearch" => format!("🌐 cherche : {}", s("query")),
+        "WebFetch" => "🌐 lit une page web".into(),
         "Skill" => format!("🧩 compétence {}", s("skill")),
         "ToolSearch" => "🧰 charge des outils".into(),
         _ => {
@@ -757,6 +854,7 @@ pub fn arreter(e: &mut Etat) {
         return;
     }
     e.occupe = false;
+    crate::fenetres::repos();
     tuer_moteur(e);
     let s = e.session_id.clone();
     lancer_moteur(e, s);
@@ -839,7 +937,19 @@ pub fn memoriser(x: Value) {
     let captures: Vec<Value> = x["captures"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f.is_string()).take(30).collect();
     let r: String = x["r"].as_str().unwrap_or("").chars().take(20000).collect();
     let ech = c["echanges"].as_array_mut().unwrap();
-    ech.push(json!({ "q": q, "r": r, "fichiers": fichiers, "captures": captures, "t": maintenant_ms() }));
+    let mut n = json!({ "q": q, "r": r, "fichiers": fichiers, "captures": captures, "t": maintenant_ms() });
+    // ce qui permet de revoir le travail tel qu'il s'est passé : étapes, plan, réponse finale, question en suspens
+    for k in ["etapes", "plan"] {
+        if let Some(l) = x[k].as_array().filter(|l| !l.is_empty()) {
+            n[k] = json!(l.iter().take(60).collect::<Vec<_>>());
+        }
+    }
+    for k in ["fin", "attend", "duree"] {
+        if !x[k].is_null() {
+            n[k] = x[k].clone();
+        }
+    }
+    ech.push(n);
     if ech.len() > 60 {
         let n = ech.len() - 60;
         ech.drain(0..n);
@@ -867,7 +977,10 @@ pub fn historique() -> Value {
         .map(|c| {
             let ech = c["echanges"].as_array().cloned().unwrap_or_default();
             let texte: String = ech.iter().filter_map(|x| x["q"].as_str()).collect::<Vec<_>>().join(" ").chars().take(2000).collect();
-            json!({ "cle": c["cle"], "titre": c["titre"], "maj": c["maj"], "n": ech.len(), "texte": texte })
+            let der = ech.last().cloned().unwrap_or(Value::Null);
+            let fin: String = der["fin"].as_str().unwrap_or("").replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+            let titre = c["titre"].as_str().unwrap_or("").split("\n+ ").next().unwrap_or("");
+            json!({ "cle": c["cle"], "titre": titre, "maj": c["maj"], "n": ech.len(), "texte": texte, "fin": fin, "attend": der["attend"].as_bool().unwrap_or(false) })
         })
         .collect();
     json!({ "conversations": convs, "demandes": e.histo["demandes"], "active": e.session_conv })
@@ -902,7 +1015,7 @@ pub fn reprendre_conversation(cle: &str, max_captures: usize) -> Value {
             let caps: Vec<String> = x["captures"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| PathBuf::from(f).exists()).collect();
             let debut = caps.len().saturating_sub(max_captures);
             let vignettes: Vec<Value> = caps[debut..].iter().filter_map(|f| image::open(f).ok().map(|img| json!({ "src": vignette(&img), "fichier": f }))).collect();
-            json!({ "q": x["q"], "r": x["r"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes })
+            json!({ "q": x["q"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes })
         })
         .collect();
     json!({ "titre": c["titre"], "echanges": echanges })
@@ -912,6 +1025,23 @@ pub fn etat_libre() -> (bool, u64) {
     (e.occupe, e.session_derniere)
 }
 
+#[cfg(test)]
+mod tests_balises {
+    use super::Balises;
+    fn jouer(morceaux: &[&str]) -> String {
+        let mut b = Balises::default();
+        let mut l: Vec<_> = morceaux.iter().flat_map(|m| b.passer(m)).collect();
+        l.extend(b.vider());
+        l.iter().map(|v| match v["k"].as_str().unwrap() { "texte" => v["t"].as_str().unwrap().to_string(), k => format!("<{}{}>", k, v["l"].as_array().map(|l| l.len() as u64).or(v["n"].as_u64()).unwrap_or(0)) }).collect()
+    }
+    #[test]
+    fn reperes() {
+        assert_eq!(jouer(&["[", "[plan: ouvrir Word | éc", "rire]", "]\n\nJe commence."]), "<plan2>Je commence.");
+        assert_eq!(jouer(&["Voilà.\n[[fait: 1]]\nEnsuite [1] et [[note]] fin"]), "Voilà.\n<coche1>Ensuite [1] et [[note]] fin");
+        assert_eq!(jouer(&["un tableau [", "0] puis ["]), "un tableau [0] puis [");
+        assert_eq!(jouer(&["[[fait: 1]][[fait: 2]] Terminé"]), "<coche1><coche2>Terminé");
+    }
+}
 #[cfg(test)]
 mod tests_modele {
     use super::choisir_modele;

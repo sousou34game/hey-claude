@@ -21,6 +21,8 @@ static class Contexte {
   [DllImport("user32.dll")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
 
   static readonly string[] TERMINAUX = { "windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "mintty", "wezterm-gui", "alacritty", "putty", "kitty", "wsl", "bash", "ubuntu" };
+  // la Calculatrice et les Paramètres copient leur contenu sans que rien n'ait été sélectionné
+  static readonly string[] SANS_SELECTION = { "calculatrice", "calculator", "calculatorapp", "paramètres", "settings", "systemsettings" };
   static readonly string[] MOI = { "hey claude", "electron" };
 
   [STAThread]
@@ -31,11 +33,13 @@ static class Contexte {
     var cl = new StringBuilder(256); GetClassName(h, cl, 256);
     string titre = sb.ToString(), classe = cl.ToString(), prog = "";
     try { uint pid; GetWindowThreadProcessId(h, out pid); prog = Process.GetProcessById((int)pid).ProcessName; } catch { }
+    // les applications du Store sont hébergées par Windows : leur vrai nom est le titre de la fenêtre
+    if (prog == "ApplicationFrameHost" && titre != "") prog = titre;
     string p = prog.ToLowerInvariant();
     bool bureau = classe == "Progman" || classe == "WorkerW" || classe == "Shell_TrayWnd";
     r["titre"] = bureau ? "" : titre; r["programme"] = bureau ? "" : prog;
     bool copier = args.Length > 0 && args[0] == "--selection" && h != IntPtr.Zero && !bureau
-      && Array.IndexOf(TERMINAUX, p) < 0 && Array.IndexOf(MOI, p) < 0;
+      && Array.IndexOf(TERMINAUX, p) < 0 && Array.IndexOf(SANS_SELECTION, p) < 0 && Array.IndexOf(MOI, p) < 0;
     if (copier) try { Selection(r, p); } catch (Exception e) { r["erreur"] = e.Message; }
     // compilé sans console (pas de fenêtre qui clignote) : on écrit les octets UTF-8 directement sur la sortie
     byte[] octets = Encoding.UTF8.GetBytes(new JavaScriptSerializer { MaxJsonLength = 8 << 20 }.Serialize(r) + "\n");

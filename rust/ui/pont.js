@@ -23,13 +23,16 @@
     historique: () => inv('historique'),
     conversation: cle => inv('conversation', { cle }),
     ouvrirCapture: f => inv('ouvrir_capture', { f }),
-    chemin: () => '',
     collerImage: o => inv('coller_image', o),
     annulerVoix: () => {},
     glisse: v => inv('glisse', { v: !!v }),
     log: t => inv('log', { t: String(t) }),
     ouvrirLien: u => inv('ouvrir_lien', { u }),
     usage: () => inv('usage'),
+    mode: (plein, garder) => inv('mode', { plein: !!plein, garder: !!garder }),
+    regler: (cle, v) => inv('regler', { cle, v }),
+    transcrire: o => inv('transcrire', o),
+    ecoute: v => inv('ecoute', { v: !!v }),
     montrerFichier: f => inv('montrer_fichier', { f }),
     sur: (canal, f) => { ecoutes.push(T.event.listen(canal, e => f(e.payload))) },
   }
@@ -54,7 +57,7 @@
     // ───── position du logo : le petit personnage en sort à l'ouverture ─────
     window.barre.sur('ouvrir', () => setTimeout(() => {
       const r = $('#orbe').getBoundingClientRect()
-      if (r.width) inv('pos_logo', { x: r.left + r.width / 2, y: r.top })
+      if (r.width && corps.classList.contains('petit') && !corps.classList.contains('voix')) inv('pos_logo', { x: r.left + r.width / 2, y: r.top })
     }, 650))
 
     // ───── connexion au compte Claude (premier lancement, sans VS Code) ─────

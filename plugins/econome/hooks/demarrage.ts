@@ -76,7 +76,7 @@ export async function preparer($: $, cwdDepart: string) {
   if (memo) {
     E.conv = memo.conv; E.decision = decisionGardee(memo.decision); E.finTour = memo.finTour; E.projetActif = memo.projetActif; E.echange = memo.echange ?? 0
     E.recents = memo.recents ?? []; E.derniereDemande = memo.demande ?? ''; recherchesPerdues = memo.recherches ?? []
-    E.design = memo.design ?? 0; E.methodeDonnee = memo.methodeDonnee ?? false; E.vues = memo.vues ?? []; E.page = memo.page; E.pageLue = new Set(memo.pageLue ?? [])
+    E.design = memo.design ?? 0; E.methodeDonnee = memo.methodeDonnee ?? false; E.vues = memo.vues ?? []; E.page = memo.page?.lire ? memo.page : undefined; E.pageLue = new Set(memo.pageLue ?? [])
     E.carnet = '' // déjà donné à cette conversation
   } else {
     E.echange = 0; E.design = 0; E.methodeDonnee = false; E.vues = []; E.page = undefined; E.pageLue.clear(); E.pageRappelee = false

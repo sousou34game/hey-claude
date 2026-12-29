@@ -70,7 +70,7 @@ export async function statut($: $) {
   const ctx = u.context.tokens ?? 0
   const plein = Math.min(5, Math.round((ctx / PALIER_SECU) * 5))
   const jauge = ctx ? ` · ${'▰'.repeat(plein)}${'▱'.repeat(5 - plein)} ${k(ctx)}` : ''
-  $.ui.status(E.actif ? `${E.design ? 'éco · design, économies coupées' : 'éco'} · ${d ? d.effort : 'auto'}${jauge}${quota}` : `éco off${quota}`)
+  $.ui.status(E.actif ? `${E.design ? 'éco · design' : 'éco'} · ${d ? d.effort : 'auto'}${jauge}${quota}` : `éco off${quota}`)
 }
 // écritures du journal en file : deux noter() simultanés se relisaient puis s'écrasaient (lignes perdues)
 let fileJournal: Promise<void> = Promise.resolve()

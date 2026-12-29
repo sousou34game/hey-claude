@@ -12,7 +12,8 @@ const BRUIT = [
   /^\s*Using cached /i,
   /^\s*Downloading .*\.(whl|tar\.gz)/i,
   /^\s*[|/\\-]\s*$/,                                   // toupie
-  /^\s*[\d.]+\s*%?\s*[|#█▓▒░=>\-\s]{6,}.*$/,           // barre de progression
+  /^\s*\d[\d.]*\s*%\s*(\||\[?[#█▓▒░=>-]{3,})/,          // barre de progression ; il faut un % ou des blocs : « 176        <li> » est du code numéroté
+  /^\s*\d[\d.]*\s*\|?[█▓▒░]{3,}/,
   /^\s*[#█▓▒░=]{8,}\s*[\d.]*\s*%?\s*$/,
   /^\s*(Receiving|Resolving|Counting|Compressing|Enumerating) objects: +\d+% /,
 ]

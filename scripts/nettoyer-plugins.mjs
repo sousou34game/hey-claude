@@ -30,7 +30,8 @@ const remplacer = (f, paires) => {
 }
 remplacer('hooks/textes.ts', [
   [`His n°1 complaint is "not beautiful", "looks AI-made", "not worked on".`, `The usual complaint about AI-made designs is "not beautiful", "looks AI-made", "not worked on".`],
-  [`designing a piece without knowing the rest of the page is what made his sites ugly`, `designing a piece without knowing the rest of the page gives ugly, inconsistent sites`],
+  [`FRONT-END (his own rule, 2026-12-26): read`, `FRONT-END: read`],
+  [`esigning a piece without knowing the rest of the page is what made his sites ugly`, `esigning a piece without knowing the rest of the page gives ugly, inconsistent sites`],
   [`c'est ce qui a rendu ses sites laids`, `c'est ce qui rend les sites laids`],
   [`Waiting window (the user asked for it on 2026-12-24)`, `Waiting window`],
   [`shows him how long`, `shows the user how long`],

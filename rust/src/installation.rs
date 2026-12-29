@@ -227,7 +227,7 @@ const ANCIEN_CATALOGUE: &str = "mes-plugins";
 
 /// PC où les plugins sont écrits (dossier de développement présent) : là, `mes-plugins` est la source, on n'y touche pas.
 fn pc_de_developpement() -> bool {
-    accueil().join("claude-barre").join("scripts").join("sync-plugins.ps1").exists()
+    ["claude-barre", "Desktop/claude-barre"].iter().any(|d| accueil().join(d).join("scripts").join("sync-plugins.ps1").exists())
 }
 
 /// Réglages d'econome (/eco on, mesures) repris de l'ancien catalogue. Nom du fichier : id du plugin + début de son sha256.
