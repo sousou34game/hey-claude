@@ -16,6 +16,7 @@ export const LOOK: Record<GenrePopup, { icone: string; couleur: string }> = {
 }
 let popupId = 0
 export async function popup($: $, p: Omit<Popup, 'id'>, ms = 9000) {
+  if (E.hey) return
   const id = ++popupId
   await update($, POPUP, () => ({ ...p, id }))
   $.clock.after(ms, () => { void update($, POPUP, cur => (cur?.id === id ? null : cur)) })
@@ -24,7 +25,7 @@ export async function memoriser($: $) {
   if (!E.sid || !E.actif) return
   try {
     const m = ((await $.store.get('sessions')) as Record<string, Memo> | undefined) ?? {}
-    m[E.sid] = { conv: E.conv, decision: E.decision, finTour: E.finTour, projetActif: E.projetActif, t: Date.now(), echange: E.echange, recents: E.recents, demande: E.derniereDemande, recherches: E.recherches, design: E.design, methodeDonnee: E.methodeDonnee, vues: E.vues, page: E.page, pageLue: [...E.pageLue] }
+    m[E.sid] = { conv: E.conv, decision: E.decision, finTour: E.finTour, projetActif: E.projetActif, t: Date.now(), echange: E.echange, recents: E.recents, demande: E.derniereDemande, recherches: E.recherches, design: E.design, methodeDonnee: E.methodeDonnee, vues: E.vues, travail: E.travail, reglesDonnees: E.reglesDonnees, page: E.page, pageLue: [...E.pageLue] }
     await $.store.set('sessions', Object.fromEntries(Object.entries(m).sort((a, b) => b[1].t - a[1].t).slice(0, 15)))
   } catch { /* rien */ }
 }
@@ -63,6 +64,7 @@ export async function suivreCout($: $, s: Stats) {
   E.dernierCout = c
 }
 export async function statut($: $) {
+  if (E.hey) return // la barre a son propre affichage : ce texte y apparaîtrait comme une phrase de Claude
   const u = await $.session.usage()
   const h5 = u.rateLimits.find(r => r.kind === 'five_hour')
   const quota = h5 ? ` · 5h ${h5.percentUsed}%` : ''

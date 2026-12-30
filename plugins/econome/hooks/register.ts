@@ -25,6 +25,7 @@ import { alleger, reperesAgent, suivreAgent } from './agents.ts'
 import { noterFond, outilSonner, sonner } from './sonnette.ts'
 import { commandeEco } from './eco.ts'
 import { accorder, commandeEnFond, commencer, finParNotification, finir, reprendreAttentes, retirerAnnonce, suivreOutil, suspendreOutils, voiler, voirFichier, voirResultat } from './attentes.ts'
+import { POWERSHELL_COURT, demandeSuite, dernierChantier, donnerRegles, modeleDeTravail } from './hey.ts'
 import { declarerOutils, installerAtelier, prendreRecherchesPerdues, preparer, scoreEnFond, versionPlusRecente } from './demarrage.ts'
 
 // même valeur que dans base.ts : le moteur veut la voir déclarée dans le fichier qui la lit
@@ -57,7 +58,7 @@ export const register: Register = on => {
   on('prompt.compose', async ($, e, next) => {
     if (E.pret) await E.pret
     const r = await next(e)
-    if (!E.actif || !E.base) return r
+    if (!E.actif || !E.base || E.hey) return r // dans la barre, les règles arrivent avec le premier vrai travail (hey.ts)
     return { ...r, sections: [...r.sections, { id: 'econome:regles', text: regles(`${E.base}/cartes`, `${E.base}/outils`, E.outils, E.lecons), scope: 'session' as const }] }
   })
 
@@ -82,8 +83,16 @@ export const register: Register = on => {
     if (!trivial(propre(e.text))) E.derniereDemande = propre(e.text).slice(0, 6000)
     if (!E.tourEnCours) { E.debutTour = Date.now(); E.pasTour = 0; nouveauTourControles() }
     const [conclusion, chantier, u] = await Promise.all([conclusionPrecedente($), lireChantier($), $.session.usage()])
-    // v0.9 : mode design, dès que le travail touche à ce qu'il voit
     const ecrit = propre(e.text), design = demandeDesign(ecrit), dejaDesign = E.design > 0
+    // v0.12 : dans la barre, une petite question ne déclenche rien : ni règles, ni carnet, ni petits modèles
+    if (E.hey && !E.travail) {
+      E.travail = design || modeleDeTravail(await $.session.model())
+      const fil = !E.reglesDonnees && E.echange === 0 && demandeSuite(ecrit) ? await dernierChantier($) : []
+      if (!E.travail) { E.decision = undefined; const plus = [...(await retrouvailles($)), ...fil]; return plus.length ? next({ ...e, context: [...(e.context ?? []), ...plus] }) : next(e) }
+      await noter($, `HEY chantier « ${ecrit.slice(0, 80).replace(/\n/g, ' ')} »`)
+      E.filHey = fil
+    }
+    // v0.9 : mode design, dès que le travail touche à ce qu'il voit
     E.design = suiteDesign(E.design, { design, neutre: trivial(ecrit) || court(ecrit) })
     if (E.design && !dejaDesign) {
       void noter($, `DESIGN allumé « ${ecrit.slice(0, 80).replace(/\n/g, ' ')} »`)
@@ -100,7 +109,10 @@ export const register: Register = on => {
     if (!trivial(ecrit)) $.clock.after(0, () => { void leconDuMessage($, ecrit, conclusion, chantier) })
     void statut($)
 
-    const ajouts = await retrouvailles($)
+    const ajouts = [...donnerRegles(), ...E.filHey, ...(await retrouvailles($))]
+    E.filHey = []
+    // le projet qu'il nomme : son carnet et ses leçons tout de suite, sans attendre la première modification
+    if (E.hey && !design) { try { const rac = projetNomme(ecrit, await projetsConnus($)); if (rac) ajouts.push(...(await reperesDuProjet($, nomProjet(rac)))) } catch (err) { $.ui.log(`econome: projet : ${err}`) } }
     if (E.carnet) {
       const carnet = E.carnet
       E.carnet = ''
@@ -133,6 +145,7 @@ export const register: Register = on => {
       E.lus.clear(); E.demandesEntieres.clear()
       E.pageLue.clear(); E.pageRappelee = false
       E.methodeDonnee = false
+      E.reglesDonnees = false
       if (E.tourEnCours) await rendreKit($, r.tokensBefore ?? 100000) // en plein travail : tout de suite, sans attendre le prochain message
       await compterCompaction($, e.trigger, r.tokensBefore, r.tokensAfter)
     }
@@ -436,6 +449,13 @@ export const register: Register = on => {
     const t = raccourcirMcp(r.text)
     if (!E.filtresNotes.has('mcp')) { E.filtresNotes.add('mcp'); await noter($, `FILTRE instructions MCP ${r.text.length}→${t.length} car.`) }
     return { ...r, text: t }
+  })
+
+  // dans la barre : le mode d'emploi de PowerShell, relu à chaque étape, est ramené à l'essentiel
+  on('tool.describe', { tool: 'PowerShell' }, async ($, e, next) => {
+    if (E.pret) await E.pret
+    const r = await next(e)
+    return E.actif && E.hey ? { ...r, description: POWERSHELL_COURT } : r
   })
 
   on('command.run', { command: 'clear' }, async ($, e, next) => {

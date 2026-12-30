@@ -35,7 +35,7 @@ export async function compacter($: $, tokens: number, origine: string) {
   if (E.compactEnCours) return false
   E.compactEnCours = true
   try {
-    $.ui.status(`éco · contexte ${k(tokens)} → compaction en pyramide…`)
+    if (!E.hey) $.ui.status(`éco · contexte ${k(tokens)} → compaction en pyramide…`)
     const instructions = pyramide(await cheminTranscript($), !!E.design)
     E.compteParHook = false
     const fini = await Promise.race([

@@ -16,7 +16,7 @@ const MICRO = (() => {
     let e = 'Je t’écoute', d = `Par exemple ${dis('ouvre YouTube', 'range mes téléchargements')}`
     if (panne) [e, d] = panne
     else if (!pret && !occupe && !parole) { e = parle ? 'Je t’entends' : comprend ? 'J’ai bien entendu' : 'Je me prépare à t’écouter'; d = parle ? '' : comprend ? 'Encore un instant et je m’y mets' : 'Quelques secondes, la première fois. Tu peux déjà parler' }
-    else if (parole) { e = 'Je te réponds'; d = `Dis ${dis('stop')} pour me couper` } else if (occupe) { e = 'Je m’en occupe'; d = `Dis ${dis('stop')} pour tout arrêter, ou commence par ${dis('ajoute')} pour compléter` } else if (corps.dataset.vue === 'conversations') { e = 'Laquelle ?'; d = `Dis ${dis('ouvre la 2')} ou un mot de la conversation` } else if (t && question(t)) { e = 'À toi de répondre'; d = question(t).simple ? `Dis ${dis('oui', 'non')}, ou explique` : 'Réponds comme tu parles' } else if (t) d = `Dis ${dis('répète', 'nouvelle conversation', 'ferme')}`
+    else if (parole) { e = 'Je te réponds'; d = `Dis ${dis('stop')} pour me couper` } else if (occupe) { e = 'Je m’en occupe'; d = `Dis ${dis('stop')} pour tout arrêter, ou commence par ${dis('ajoute')} pour compléter` } else if (corps.dataset.vue === 'conversations') { e = 'Laquelle ?'; d = `Dis ${dis('ouvre la 2')} ou un mot de la conversation` } else if (t && question(t)) { e = 'À toi de répondre'; d = question(t).simple ? `Dis ${dis('oui', 'non')}, ou explique` : 'Réponds comme tu parles' } else if (fenetres.length > 1) d = `Dis ${dis(...(t ? ['répète'] : []), 'conversation ' + (fenetres.indexOf(active) ? 1 : 2), 'ferme cette conversation')}`; else if (t) d = `Dis ${dis('répète', 'nouvelle conversation', 'ferme')}`
     if (pret && !panne && !occupe && !parole && !mots && (parle || comprend)) { e = 'Je t’entends'; d = '' }
     etatEl.textContent = e; motsEl.textContent = mots
     if (disEl._h !== d) { disEl._h = d; disEl.innerHTML = d }
@@ -90,6 +90,16 @@ const MICRO = (() => {
   function commande(t) {
     const p = plat(t).replace(/^(?:(?:hey|ok|dis|he|eh) )?claude /, '').replace(/ (?:s il te plait|stp|claude)$/, '')
     if (/^(?:stop|arrete(?: toi| tout)?|tais toi|chut|silence|c est bon arrete)$/.test(p)) { toutArreter(); return true }
+    // les fenêtres : on en change même quand Claude travaille
+    if (/^(?:ouvre|lance|commence|mets)(?: moi)? une (?:autre |nouvelle )?conversation (?:a cote|en plus|en meme temps)$/.test(p)) { ouvrirACote(); return true }
+    if (fenetres.length > 1) {
+      const m = p.match(/^(?:(?:va sur|passe a|montre|ouvre)(?: moi)? )?(?:la )?conversation (?:numero )?(\d|[a-z]+)$/), n = m && (Number(m[1]) || NOMBRES[m[1]])
+      if (n && fenetres[n - 1] && corps.dataset.vue !== 'conversations') { activer(fenetres[n - 1]); return true }
+      if (/^(?:conversation suivante|la suivante|l autre conversation)$/.test(p)) { suivante(1); return true }
+      if (/^ferme cette conversation$/.test(p)) { fermerFenetre(active); return true }
+      if (/^agrandis cette conversation$/.test(p)) { agrandir(active); return true }
+      if (/^(?:mets(?: les| tout)? )?cote a cote$/.test(p)) { coteACote(); return true }
+    }
     if (occupe || VOIX.enCours()) return false
     if (/^(?:repete|redis(?: le)?|relis(?: la reponse)?|quoi|pardon)$/.test(p)) { const c = courant(); if (c) VOIX.dire(reponse(c)); return true }
     if (/^nouvelle conversation$|^on (?:passe|change).{0,20}sujet$/.test(p)) { nouvelleConversation(); return true }

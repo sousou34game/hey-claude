@@ -1,6 +1,6 @@
 [package]
 name = "hey-claude"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Hey Claude : Claude Code au clavier et à la voix"
 
@@ -19,14 +19,11 @@ tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 base64 = "0.22"
 regex = "1"
 chrono = "0.4"
-uuid = { version = "1", features = ["v4"] }
-rand = "0.8"
 xcap = "0.7"
 winreg = "0.55"
 urlencoding = "2"

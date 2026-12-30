@@ -76,10 +76,13 @@ public sealed class Cerveau {
       blocs.Add(new { type = "text", text = texte });
       byte[] b = new UTF8Encoding(false).GetBytes(Js.Serialize(new { type = "user", message = new { role = "user", content = blocs } }) + "\n");
       p.StandardInput.BaseStream.Write(b, 0, b.Length); p.StandardInput.BaseStream.Flush();
-      var fin = DateTime.Now.AddMilliseconds(maxMs); sortie = 0;
+      var fin = DateTime.Now.AddMilliseconds(maxMs); sortie = 0; long debut = Tour.T;
       for (;;) {
         var t = p.StandardOutput.ReadLineAsync();
-        if (!t.Wait(Math.Max(1, (int)(fin - DateTime.Now).TotalMilliseconds))) { Fermer(); throw new Exception("pas de réponse en " + maxMs / 1000 + " s"); }
+        while (!t.Wait(60)) {
+          if (Tour.Arrete(debut)) { Fermer(); throw new Exception("l'utilisateur a appuyé sur Échap"); }
+          if (DateTime.Now > fin) { Fermer(); throw new Exception("pas de réponse en " + maxMs / 1000 + " s"); }
+        }
         if (t.Result == null) throw new Exception("Claude s'est arrêté");
         if (!t.Result.Contains("\"type\":\"result\"")) continue;
         var j = Js.Deserialize<Dictionary<string, object>>(t.Result);

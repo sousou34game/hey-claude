@@ -1,4 +1,5 @@
 // Mémoire de conversation : archive mot pour mot, sommaire, et kit de reprise après une compaction en plein travail.
+import { donnerRegles } from './hey.ts'
 import { EXTENSIONS, planFichier } from './carte.ts'
 import { fusionner, plagesDuDiff, type Plage } from './reperes.ts'
 import { E, KIT_EXTRAITS, KIT_PLAGE_MAX, PETIT_MODELE, T, cle, fc, k, texteOutil, type $ } from './etat.ts'
@@ -104,7 +105,7 @@ export async function rendreKit($: $, avant: number) {
   try {
     const kit = await kitReprise($, serre ? 0 : Math.min(KIT_EXTRAITS, Math.round(avant * 0.25)))
     if (!kit) return
-    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: kit.texte }] } })
+    await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: [...donnerRegles(), kit.texte].join('\n\n') }] } })
     E.sommaireAJoindre = false
     if (E.design) E.methodeDonnee = true
     T.reprise = (T.reprise ?? 0) + 1
@@ -146,7 +147,7 @@ export async function retrouvailles($: $): Promise<string[]> {
   if (!E.sommaireAJoindre) return []
   E.sommaireAJoindre = false
   const [chantier, som] = await Promise.all([lireChantier($), sommaireCourt($)])
-  const out: string[] = []
+  const out: string[] = E.hey ? donnerRegles() : []
   if (chantier) out.push(`Carnet de chantier (plugin econome, à jour de la fin du dernier tour ; le disque et l'utilisateur font foi) :\n${chantier}`)
   if (som) out.push(`Sommaire de cette conversation (plugin econome) — chaque échange #n est archivé mot pour mot ; pour un détail exact, mcp__econome__rappel (question ou numeros) :\n${som}`)
   if (E.design) { out.push(rappelDesign(await vuesARevoir($), await redonnerPage($))); E.methodeDonnee = true }

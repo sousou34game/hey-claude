@@ -3,7 +3,7 @@
 
 // ce que l'extension ajoute autour du message (fichier ouvert, sélection…) n'est pas ce que l'utilisateur a écrit
 export function propre(texte: string): string {
-  const t = texte.replace(/<(ide_\w+|system-reminder)>[\s\S]*?<\/\1>/g, ' ').trim()
+  const t = texte.replace(/^\[Contexte automatique de Hey Claude[^\]]*\]\n[\s\S]*?\n\s*\n/, '').replace(/<(ide_\w+|system-reminder)>[\s\S]*?<\/\1>/g, ' ').trim()
   return t || texte.trim()
 }
 

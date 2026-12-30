@@ -1,0 +1,30 @@
+bientot-0	À tout de suite !
+bientot-1	À tout à l'heure !
+intro-0	Hey ! Moi c'est Claude !
+intro-1	Coucou ! C'est moi, Claude !
+ouvre-0	Hey !
+ouvre-1	Oui ?
+ouvre-2	Je t'écoute !
+ouvre-3	Coucou !
+ouvre-4	Hey, je suis là !
+ouvre-5	Oui oui ?
+ouvre-6	Coucou toi !
+ouvre-7	Me voilà !
+ouvre-8	Dis-moi tout !
+ouvre-9	Qu'est-ce qu'on fait ?
+ouvre-10	Présente !
+ouvre-11	Salut !
+ouvre-12	On fait quoi ?
+ouvre-13	Je suis toute ouïe !
+ouvre-14	Coucou, c'est moi !
+ouvre-15	Tu m'as appelée ?
+ouvre-16	Oui, chef ?
+ouvre-17	Hello !
+ouvre-18	Je suis prête !
+ouvre-19	Bonjour bonjour !
+ouvre-20	Ah, te revoilà !
+ouvre-21	Une mission ?
+ouvre-22	Tadaa, me voilà !
+ouvre-23	Hey hey !
+ouvre-24	À ton service !
+raccourci-0	Appuie sur Contrôle Espace pour me parler !

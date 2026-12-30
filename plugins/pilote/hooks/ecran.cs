@@ -189,7 +189,7 @@ public static class Attente {
     cacher();
     var devant = GetForegroundWindow(); var titre = new StringBuilder(256); GetWindowText(devant, titre, 256);
     e.Lire(); e.Rappeler(s, devant + " " + titre); s.Image(-1, e.Image);   // la dernière image d'avant l'action est la référence
-    var c = Stopwatch.StartNew(); long vu = -1; bool fini = false; int n = 0;
+    var c = Stopwatch.StartNew(); long vu = -1, depart = Tour.T; bool fini = false; int n = 0;
     agir();
     if (condition != null) ThreadPool.QueueUserWorkItem(delegate {
       while (!Volatile.Read(ref fini)) { bool ok = false; try { ok = condition(); } catch { } if (ok) { Volatile.Write(ref vu, c.ElapsedMilliseconds); return; } Thread.Sleep(120); }
@@ -200,7 +200,7 @@ public static class Attente {
         long t = c.ElapsedMilliseconds, trouve = Volatile.Read(ref vu); var v = s.Image(t, change ? e.Image : null);
         long calme = t - s.DernierChangement;
         if (trouve >= 0 && (calme >= 100 || t - trouve >= 400)) return new FinAttente { Aire = s.AireChangee, Verdict = Verdict.Condition, Trouve = true, Ms = t, Lectures = n };
-        if (v == Verdict.Plafond || (condition == null ? v != Verdict.Attendre : calme >= 2000))
+        if (Tour.Arrete(depart) || v == Verdict.Plafond || (condition == null ? v != Verdict.Attendre : calme >= 2000))
           return new FinAttente { Aire = s.AireChangee, Verdict = v == Verdict.Attendre ? Verdict.Pret : v, Ms = t, Lectures = n };
         Thread.Sleep((int)Math.Max(5, 50 - (c.ElapsedMilliseconds - debut)));
       }

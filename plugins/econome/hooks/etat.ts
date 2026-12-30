@@ -4,7 +4,7 @@ import type { Page } from './page.ts'
 import type { Plage } from './reperes.ts'
 import type { Decision } from './decision.ts'
 export type $ = EngineInterface
-export const VERSION = '2.1.0'
+export const VERSION = '2.2.0'
 
 // délais et seuils que ECONOME_TEST=1 raccourcit
 export const R = {
@@ -111,6 +111,10 @@ export function poserT(x: Thermo) { T = x }
 // état du module : repart de zéro à chaque rechargement, relu depuis $.store au session.start
 export const E = {
   actif: false,
+  hey: false,           // lancé par Hey Claude (CLAUDE_BARRE=1) : profil de hey.ts
+  travail: false,       // dans la barre : la conversation est devenue un vrai chantier
+  filHey: [] as string[],
+  reglesDonnees: false, // dans la barre : règles et leçons déjà dans le contexte (à redonner après une compaction)
   decision: undefined as Decision | undefined,
   base: '',
   home: '',
@@ -186,7 +190,7 @@ export const E = {
 }
 export type Erreur = { f: string; l: number; t: string; o: string }
 export type Copie = { texte: string; proposes: string[]; nom: string; lignes: number; fichiers: string; ms: number }
-export type Memo = { conv: string; decision?: Decision; finTour: number; projetActif: string; t: number; echange?: number; recents?: string[]; demande?: string; recherches?: string[]; design?: number; methodeDonnee?: boolean; vues?: string[]; page?: Page; pageLue?: string[] }
+export type Memo = { conv: string; decision?: Decision; finTour: number; projetActif: string; t: number; echange?: number; recents?: string[]; demande?: string; recherches?: string[]; design?: number; methodeDonnee?: boolean; vues?: string[]; travail?: boolean; reglesDonnees?: boolean; page?: Page; pageLue?: string[] }
 // ───────── petits outils sans $ ─────────
 export function vide(): Compteur { return { tours: 0, entree: 0, cacheEcrit: 0, cacheLu: 0, sortie: 0 } }
 export function maintenant() { return new Date().toISOString().slice(0, 16).replace('T', ' ') }

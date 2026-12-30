@@ -10,6 +10,9 @@
     Delete "$LOCALAPPDATA\Programs\claude-barre\Uninstall Hey Claude.exe"
     RMDir /r "$LOCALAPPDATA\Programs\claude-barre"
   hc_pas_electron:
+  ; les voix sont sur le relais (Railway) : les anciens sons ne restent pas sur le disque
+  RMDir /r "$INSTDIR\plugins\pilote\hooks\voix"
+  Delete "$INSTDIR\plugins\pilote\hooks\parole.py"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

@@ -43,7 +43,7 @@ pub struct Fen {
     pos_logo: Option<(f64, f64)>,
     coucou_attente: bool,
     perso_exe: Option<PathBuf>,
-    perso_voix: PathBuf,
+    perso_repliques: PathBuf,
     contexte_exe: Option<PathBuf>,
     raccourci: String,
 }
@@ -56,7 +56,7 @@ pub static FEN: LazyLock<Mutex<Fen>> = LazyLock::new(|| {
         pos_logo: None,
         coucou_attente: false,
         perso_exe: None,
-        perso_voix: PathBuf::new(),
+        perso_repliques: PathBuf::new(),
         contexte_exe: None,
         raccourci: String::new(),
     })
@@ -331,7 +331,7 @@ fn surveiller_focus() {
             if (!bouge && t - perdu > 220) || (bouge && (t - dernier_mouv > 2500 || dist(p) > dist(p0) + 60.0 * echelle)) {
                 perdu = 0;
                 // il travaille encore : la barre s'efface à 20 % au lieu de disparaître
-                if fenetres::OCCUPE.load(Ordering::SeqCst) {
+                if fenetres::au_travail() {
                     FEN.lock().unwrap().a_eu_focus = false;
                     fenetres::discret();
                 } else {
@@ -353,7 +353,7 @@ fn preparer_perso() {
         Ok(exe) => {
             let mut f = FEN.lock().unwrap();
             f.perso_exe = Some(exe);
-            f.perso_voix = hooks.join("voix");
+            f.perso_repliques = hooks.join("repliques.txt");
         }
         Err(e) => noter(format!("personnage : {}", e)),
     }
@@ -382,9 +382,9 @@ fn lancer_coucou((x, y): (f64, f64)) {
         return;
     }
     let Some(w) = fenetre() else { return };
-    let (exe, voixd) = {
+    let (exe, repliques) = {
         let f = FEN.lock().unwrap();
-        (f.perso_exe.clone(), f.perso_voix.clone())
+        (f.perso_exe.clone(), f.perso_repliques.clone())
     };
     let Some(exe) = exe else { return };
     let pos = w.outer_position().unwrap_or_default();
@@ -393,7 +393,7 @@ fn lancer_coucou((x, y): (f64, f64)) {
     let mut c = std::process::Command::new(exe);
     use std::os::windows::process::CommandExt;
     c.creation_flags(DETACHE);
-    c.args(["--coucou".to_string(), voixd.to_string_lossy().to_string(), px.to_string(), py.to_string()]);
+    c.args(["--coucou".to_string(), repliques.to_string_lossy().to_string(), px.to_string(), py.to_string()]);
     let _ = c.spawn();
 }
 
@@ -503,12 +503,21 @@ async fn demander(t: Value) {
     tauri::async_runtime::spawn_blocking(move || moteur::demander(t));
 }
 #[tauri::command]
-async fn arreter() {
-    moteur::arreter_tout();
+async fn arreter(conv: u64) {
+    moteur::arreter_conv(Some(conv));
 }
 #[tauri::command]
-async fn nouvelle() {
-    moteur::nouvelle();
+async fn nouvelle(conv: u64) {
+    moteur::nouvelle(Some(conv));
+}
+/// la fenêtre de conversation où l'on écrit
+#[tauri::command]
+async fn activer(conv: u64) {
+    moteur::activer(conv);
+}
+#[tauri::command]
+async fn fermer(conv: u64) {
+    moteur::fermer(conv);
 }
 #[tauri::command]
 async fn cacher_barre() {
@@ -520,7 +529,7 @@ async fn parle(v: bool) {
     let _ = std::fs::write(std::env::temp_dir().join("claude-duo-claude.txt"), format!("{} {}", if v { 1 } else { 0 }, maintenant_ms()));
     noter(format!("parole {}", v));
     // la voix a fini et la barre n'a pas le clavier : elle s'efface au bout de 6 s
-    if !v && VISIBLE.load(Ordering::SeqCst) && !moteur::etat_libre().0 {
+    if !v && VISIBLE.load(Ordering::SeqCst) && !fenetres::occupee(moteur::ACTIVE.load(Ordering::SeqCst)) {
         fenetres::partir_bientot(6000);
     }
 }
@@ -587,8 +596,8 @@ async fn historique() -> Value {
     moteur::historique()
 }
 #[tauri::command]
-async fn conversation(cle: String) -> Value {
-    tauri::async_runtime::spawn_blocking(move || moteur::reprendre_conversation(&cle, 30)).await.unwrap_or(Value::Null)
+async fn conversation(conv: u64, cle: String) -> Value {
+    tauri::async_runtime::spawn_blocking(move || moteur::reprendre_conversation(Some(conv), &cle, 30)).await.unwrap_or(Value::Null)
 }
 #[tauri::command]
 async fn ouvrir_capture(f: String) {
@@ -714,16 +723,20 @@ pub fn quitter_app() {
 
 fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
+    let mut appli = tauri::Builder::default();
+    // une version d'essai (données à part) tourne à côté de l'appli installée sans la réveiller
+    if std::env::var_os("HEY_CLAUDE_DONNEES").is_none() {
+        appli = appli.plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
             montrer();
-        }))
+        }));
+    }
+    appli
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
-            taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
+            taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, activer, fermer, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
             voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
             montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer
         ])
@@ -766,7 +779,7 @@ fn main() {
                     "ouvrir" => montrer(),
                     "voix" => ouvrir_reglages(),
                     "nouvelle" => {
-                        std::thread::spawn(moteur::nouvelle);
+                        std::thread::spawn(|| moteur::nouvelle(Some(moteur::ACTIVE.load(Ordering::SeqCst))));
                     }
                     "coucou" => {
                         conf_poser("coucou", json!(!conf_bool("coucou", true)));

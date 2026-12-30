@@ -43,10 +43,11 @@ button { border: 0; background: none; cursor: pointer }
 #scene { display: flex; flex-direction: column; width: 880px; padding: 30px 40px 26px }
 .petit #haut, .petit #suivi, .petit #fond { display: none }
 .petit #halo { display: none }
-#fil { overflow-y: auto; overflow-x: hidden; scrollbar-width: none; -webkit-user-select: text; user-select: text; outline: 0 }
-#fil::-webkit-scrollbar, .vue::-webkit-scrollbar, #suivi::-webkit-scrollbar { display: none }
-.petit #fil { max-height: var(--haut-max, 640px); margin: -30px -40px 0; padding: 30px 40px 0 }
-.petit #fil:not(:empty) { padding-bottom: 16px }
+.fil { overflow-y: auto; overflow-x: hidden; scrollbar-width: none; -webkit-user-select: text; user-select: text; outline: 0 }
+.fil::-webkit-scrollbar, .vue::-webkit-scrollbar, #suivi::-webkit-scrollbar { display: none }
+.petit .fil { max-height: var(--haut-max, 640px); margin: -30px -40px 0; padding: 30px 40px 0 }
+.petit .fil:not(:empty) { padding-bottom: 16px }
+.petit .fil.defile { clip-path: inset(0 40px 10px round 26px) }
 
 /* ───── bulles ───── */
 .bulle { background: var(--papier); border-radius: 26px; box-shadow: var(--ombre) }
@@ -60,7 +61,7 @@ button { border: 0; background: none; cursor: pointer }
 .moi .long.tout { display: block }
 .moi small { display: block; font: 500 12.5px Inter; opacity: .72; margin-bottom: 2px }
 .lui { align-self: flex-start; max-width: 100%; border-radius: 26px 26px 26px 7px; padding: 20px 26px 20px; min-width: 0 }
-.petit .cours .lui { width: 100% }
+.petit .cours .lui, .petit .lui:has(> .detail:not([hidden])) { width: 100% }
 
 /* le texte de Claude */
 .ici { display: flex; gap: 14px; align-items: flex-start }
@@ -85,15 +86,97 @@ button { border: 0; background: none; cursor: pointer }
 .action { color: var(--doux); font-size: 14.5px; margin-top: 4px }
 .cours .action { padding-left: 43px }
 .soleil-droite .cours .action { padding-left: 0 }
-.action::after { content: ""; display: inline-block; width: 1.1em; text-align: left; animation: points 1.2s steps(1) infinite }
+.action span::after { content: ""; display: inline-block; width: 1.1em; text-align: left; animation: points 1.2s steps(1) infinite }
+.action time { font-variant-numeric: tabular-nums; margin-left: 2px }
 @keyframes points { 0% { content: "" } 25% { content: "." } 50% { content: ".." } 75% { content: "..." } }
 
-/* petit mode, pendant le travail : ce qu'il voit, à côté d'où il en est */
-.suite { display: grid; grid-template-columns: 330px 1fr; gap: 26px; align-items: center; margin-top: 18px }
-.suite:not(:has(img)) { grid-template-columns: 1fr; padding-left: 38px }
-.suite:not(:has(li)) { grid-template-columns: 420px }
-.suite img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px; display: block; cursor: zoom-in; box-shadow: 0 0 0 1px rgba(20, 21, 26, .1) }
+/* pendant le travail, dans la bulle : le direct, à côté d'où il en est */
+.fil { container-type: inline-size }
+.suite { display: grid; grid-template-columns: 404px minmax(0, 1fr); gap: 26px; align-items: center; margin-top: 18px }
+.suite.sans-ecran { grid-template-columns: 1fr; padding-left: 38px }
+.suite.sans-liste { grid-template-columns: minmax(0, 560px) } .suite.sans-liste:has(> .texte-vu) { grid-template-columns: minmax(0, 1fr) }
+.suite.sans-liste .schema { display: none }
 .plein .suite { display: none }
+.derriere { display: flex; align-items: center; gap: 9px; margin-top: 14px; font-size: 14.5px; color: var(--doux) }
+.derriere time { font-variant-numeric: tabular-nums; white-space: nowrap } .derriere > :not(span) { flex: none }
+.derriere .lien { margin-left: 8px; color: var(--encre) }
+
+/* ───── l'écran du direct : une image, une commande, du code qui s'écrit ───── */
+.ecran { position: relative; isolation: isolate; aspect-ratio: 16 / 9; min-width: 0 }
+.ecran > img, .panneau { width: 100%; height: 100%; border-radius: 16px; box-shadow: 0 0 0 1px rgba(20, 21, 26, .09) }
+.ecran > img { display: block; object-fit: cover; background: #E8EBF1; cursor: zoom-in }
+.ecran::before { content: ""; position: absolute; z-index: -1; inset: 4% 1% -3%; border-radius: 30px; background: linear-gradient(100deg, var(--rose), #fff 48%, var(--cyan)); filter: blur(22px); opacity: 0; transition: opacity .5s }
+.ecran.vif::before { opacity: .8; animation: respire 2.8s ease-in-out infinite alternate }
+@keyframes respire { from { opacity: .35 } to { opacity: .95 } }
+/* une sortie de trois lignes n’ouvre pas un grand écran vide : il s’agrandit une fois, quand il y a de quoi le remplir */
+.texte-vu:not(.grand) { aspect-ratio: auto; height: 158px }
+.petit .texte-vu.grand { aspect-ratio: auto; height: 264px } .cotes .texte-vu.grand { aspect-ratio: auto; height: clamp(230px, 56cqi, 420px) }
+.panneau { display: flex; flex-direction: column; background: var(--papier); overflow: hidden; -webkit-user-select: text; user-select: text; font: 400 12.5px/1.62 "Cascadia Mono", Consolas, monospace }
+.panneau header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 18px 8px; font: 400 13.5px/1.4 Inter; flex: none }
+.panneau header b { font-weight: 620; letter-spacing: -.008em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.panneau header span { display: flex; gap: 9px; flex: none; color: var(--doux); font-variant-numeric: tabular-nums }
+.panneau em, .journal em { font-style: normal }
+.haut-p { flex: none; max-height: 40%; overflow: hidden; padding: 0 18px 9px }
+.flot { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 9px 18px 14px; border-top: 1px solid var(--puits) }
+.haut-p[hidden] + .flot { border-top: 0; padding-top: 2px }
+.flot:empty { border-top: 0 }
+.flot::-webkit-scrollbar, .journal::-webkit-scrollbar { display: none }
+.flot.monte { mask-image: linear-gradient(transparent, #000 26px) }
+.flot pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere }
+.cmd { display: grid; grid-template-columns: 18px minmax(0, 1fr); font-size: 1.06em }
+.cmd > i { font-style: normal; font-weight: 700; color: var(--soleil) }
+.cmd > span { white-space: pre-wrap; overflow-wrap: anywhere }
+.l { font-variant-numeric: tabular-nums }
+.flot > .l { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 14px; margin: 0 -18px; padding: 0 18px }
+.flot > .l > i { font-style: normal; text-align: right; color: #9AA0AF }
+.flot > .l > span { white-space: pre-wrap; overflow-wrap: anywhere }
+.flot > .ote { background: #FFE8EF; color: #7C2947 } .flot > .ote > i::after { content: "−"; color: #B0305C }
+.flot > .mis { background: #E1F7FA } .flot > .mis > i { color: #0E7C8A }
+.flot > .trouve { grid-template-columns: minmax(0, 1fr); padding-top: 2px; padding-bottom: 2px }
+.trouve b { font-weight: 600; margin-right: 8px } .trouve i { font-style: normal; color: #9AA0AF; margin-right: 10px } .trouve em { color: var(--doux) }
+.flot hr { border: 0; height: 9px }
+.c-com { color: #747A8A } .c-txt { color: #0E7C8A } .c-mot { color: var(--soleil-texte) } .c-nb { color: #B0305C } .c-prog { font-weight: 700 } .c-opt { color: #0E7C8A }
+mark { background: rgba(255, 157, 184, .5); color: inherit; border-radius: 3px }
+.curseur { display: inline-block; width: .55em; height: 1.15em; margin-left: 1px; vertical-align: -.2em; background: var(--soleil); text-decoration: none; animation: clignote 1s steps(1) infinite }
+@keyframes clignote { 50% { opacity: 0 } }
+.ou { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--doux) } .ou b { font-weight: 600; color: var(--encre) }
+.calme, .reflexion, .panneau .texte { font: 400 14.5px/1.6 Inter; letter-spacing: 0 }
+.calme { color: var(--doux) }
+.reflexion { white-space: pre-wrap; color: #3C414E }
+.recherche.mots { font-size: 27px; line-height: 1.2; padding: 2px 0 4px }
+.resultat { display: block; padding: 7px 0; font: 400 14px/1.4 Inter; cursor: pointer } .resultat b { display: block; font-weight: 600 } .resultat span { color: var(--doux); font-size: 13px } .resultat:hover b { text-decoration: underline; text-underline-offset: 3px }
+.mal { color: #B0305C; font-weight: 600 } .plus { color: #0E7C8A; font-weight: 600 } .moins { color: #B0305C; font-weight: 600 }
+.panneau dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 18px } .panneau dt { color: var(--doux) } .panneau dd { overflow-wrap: anywhere }
+
+/* ───── le journal : tout ce qu'il a fait, une ligne chacun ───── */
+.journal { overflow-y: auto; scrollbar-width: none; margin: 0 -10px }
+.ligne { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; padding: 4px 10px 5px; border-radius: 11px; text-align: left; font-size: 14.5px; line-height: 1.45; color: #3C414E }
+.ligne:hover, .ligne.la { background: var(--puits); color: var(--encre) }
+.ligne > i { font: 600 13px/1 "Cascadia Mono", Consolas, monospace; color: #8A90A0; text-align: center }
+.ligne > i img { display: block; width: 30px; height: 18px; object-fit: cover; border-radius: 4px }
+.ligne > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ligne small { font-size: 13px; color: var(--doux); font-variant-numeric: tabular-nums; display: flex; gap: 7px }
+.ligne.vit { color: var(--encre); font-weight: 600 } .ligne.vit > i { color: var(--soleil) }
+.ligne.sous, .ligne.geste { color: var(--doux); font-size: 13.5px } .ligne.sous { padding-left: 34px }
+.ligne.geste { padding-top: 1px; padding-bottom: 2px }
+.detail .journal { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--trait) }
+.detail .ecran { margin: 6px 10px 12px 48px } .detail .ecran:not(.texte-vu), .detail .ecran.grand { aspect-ratio: auto; height: 270px } .detail .ecran > img { object-fit: contain }
+
+/* ───── plusieurs conversations ───── */
+.petit-soleil { width: 17px; height: 17px; flex: none; animation: tour 7s linear infinite } .petit-soleil path { stroke: var(--soleil); stroke-width: 11; stroke-linecap: round } .petit-soleil circle { fill: var(--soleil) }
+.point { display: block; width: 9px; height: 9px; border-radius: 50%; background: var(--soleil); flex: none }
+#fenetres { display: contents }
+.fenetre { display: none } .fenetre.active { display: contents }
+.tete, .pose { display: none }
+#onglets { display: flex; gap: 8px; min-width: 0 }
+.onglet { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; height: 40px; border-radius: 20px; background: var(--papier); box-shadow: var(--ombre); padding-right: 6px }
+.onglet > button:first-child { display: flex; align-items: center; gap: 9px; min-width: 0; height: 100%; padding: 0 4px 0 16px }
+.onglet b { font-size: 18px; line-height: 1.3; padding: 0 2px 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.onglet .x { flex: none; height: 28px; min-width: 28px; border-radius: 14px; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--doux) } .onglet .x:hover { background: var(--puits); color: var(--encre) }
+.onglet.la { background: var(--encre); color: #fff } .onglet.la .x { color: rgba(255, 255, 255, .72) } .onglet.la .x:hover { background: rgba(255, 255, 255, .16); color: #fff }
+.petit #onglets { order: 1; margin-bottom: 12px } .petit #bas { order: 2 }
+.vue-ouverte #onglets, .discret #onglets { display: none }
+#avis { position: fixed; left: 50%; bottom: 96px; translate: -50% 0; z-index: 20; background: var(--encre); color: #fff; font-size: 14px; font-weight: 500; padding: 8px 18px 9px; border-radius: 20px; white-space: nowrap }
 
 /* ───── le fil des étapes ───── */
 .fil-etapes { list-style: none }
@@ -154,9 +237,10 @@ ul.gestes { margin-top: 4px }
 .petit #barre, .petit #ecoute, .petit #pied > div { width: 800px }
 #place-barre { width: 42px; height: 42px; margin-right: 12px; transition: width .45s var(--sortie), margin .45s var(--sortie) }
 .occupe #place-barre { width: 0; margin-right: 10px }
-#saisie { flex: 1; min-width: 0; height: 62px; border: 0; background: none; outline: 0; font-size: 24px; padding-bottom: 3px; -webkit-user-select: text; user-select: text }
+#saisie { flex: 1; min-width: 0; height: 62px; border: 0; background: none; outline: 0; font-size: 24px; padding-bottom: 3px; -webkit-user-select: text; user-select: text; text-overflow: ellipsis }
 #saisie::placeholder { color: #717787; opacity: 1 }
 #envoyer { margin-left: 8px }
+#envoyer.arret::after { content: "Échap"; font-weight: 500; font-size: 12.5px; margin-left: 9px; opacity: .66 }
 #micro { display: none; margin-left: 8px }
 .occupe #micro { display: block }
 #pieces { display: none; flex: 0 0 100%; gap: 8px; flex-wrap: wrap; padding: 12px 4px 0 }
@@ -201,6 +285,7 @@ ul.gestes { margin-top: 4px }
 .conv time { justify-self: end; font-size: 13px; color: var(--doux); line-height: 26px; font-variant-numeric: tabular-nums }
 .conv small { grid-column: 1; font-size: 14px; color: var(--doux); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .conv .reponds { font-size: 13px; font-weight: 600; color: var(--soleil-texte); text-align: right }
+.conv .ouverte { color: var(--doux) }
 .conv .no { display: none }
 .voix .conv { grid-template-columns: 40px 1fr auto }
 .voix .conv .no { display: block; grid-row: 1 / 3; font-size: 25px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; align-self: center; font-variant-numeric: tabular-nums }
@@ -254,10 +339,10 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 20px; height:
 /* sur un grand écran tout grandit : ça se lit du fond de la chaise */
 @media (min-width: 2200px) { .plein { --z: 1.25 } }
 @media (min-width: 3000px) { .plein { --z: 1.7 } }
-.plein #scene { zoom: var(--z); position: fixed; inset: 0 0 calc(var(--taches) / var(--z)) 0; width: auto; max-width: var(--large); margin: 0 auto; padding: 0 44px 24px; display: grid; grid-template: "haut haut" 66px "fil suivi" minmax(0, 1fr) "bas suivi" auto / var(--col) minmax(0, 1fr); column-gap: 56px; opacity: 0; transition: opacity .25s }
+.plein #scene { zoom: var(--z); position: fixed; inset: 0 0 calc(var(--taches) / var(--z)) 0; width: auto; max-width: var(--large); margin: 0 auto; padding: 0 44px 24px; display: grid; grid-template: "haut haut" 66px "onglets suivi" auto "fil suivi" minmax(0, 1fr) "bas suivi" auto / var(--col) minmax(0, 1fr); column-gap: 56px; opacity: 0; transition: opacity .25s }
 .plein.ouvert #scene { opacity: 1 }
-.plein #fil, .plein #bas, .plein .vue, .plein #connexion, .plein #accueil { transform: translateX(var(--centre)); transition: transform .62s var(--sortie) }
-.plein.suivi #fil, .plein.suivi #bas, .plein.suivi .vue, .plein.suivi #connexion { transform: none }
+.plein .fil, .plein #bas, .plein #onglets, .plein .vue, .plein #connexion, .plein #accueil { transform: translateX(var(--centre)); transition: transform .62s var(--sortie) }
+.plein.suivi .fil, .plein.suivi #bas, .plein.suivi #onglets, .plein.suivi .vue, .plein.suivi #connexion { transform: none }
 #suivi { transition: opacity .3s .16s, transform .62s var(--sortie) }
 .plein:not(.suivi) #suivi { opacity: 0; transform: translateX(60px); pointer-events: none; transition: none }
 
@@ -273,36 +358,42 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 .plein.accueil:not(.vue-ouverte) #bas { grid-area: auto; position: absolute; left: 44px; width: var(--col); z-index: 2 }
 .plein.vue-ouverte #accueil { visibility: hidden }
 
+.plein #onglets { grid-area: onglets; padding: 4px 0 12px }
 #haut { grid-area: haut; display: flex; justify-content: space-between; align-items: center }
 #haut nav { display: flex; gap: 26px }
 #haut .lien { font-size: 14.5px; color: #3C414E }
 #haut .lien:hover, #haut .fort { color: var(--encre) }
 /* une conversation courte se pose près de la saisie, pas en haut de l'écran */
-.plein #fil { display: flex; flex-direction: column }
-.plein #fil::before, #suivi::before { content: ""; flex: 1 1 0 }
+.plein .fil { display: flex; flex-direction: column }
+.plein .fil::before, #suivi::before { content: ""; flex: 1 1 0 }
 .plein .tour { flex: none }
-.plein #fil { grid-area: fil; margin: 0 -44px; padding: 6px 44px 30px; mask-image: linear-gradient(#000 calc(100% - 26px), transparent) }
-.plein #fil.defile { mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - 26px), transparent) }
+.plein .fil { grid-area: fil; margin: 0 -44px; padding: 6px 44px 30px; mask-image: linear-gradient(#000 calc(100% - 26px), transparent) }
+.plein .fil.defile { mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - 26px), transparent) }
 .plein #bas { grid-area: bas; min-width: 0 }
 .plein #pied { display: none }
 .plein .vue, .plein #connexion { grid-area: fil; align-self: end; max-height: calc(100% - 24px); margin-bottom: 18px }
-.plein.vue-ouverte #fil { visibility: hidden }
+.plein.vue-ouverte .fil { visibility: hidden }
 .vue-ouverte #orbe.dans-fil { opacity: 0 }
-.petit.vue-ouverte #fil { display: none }
+.petit.vue-ouverte .fil { display: none }
 #direct { grid-area: fil; align-self: end; justify-self: center; margin-bottom: 22px; z-index: 3; background: var(--papier); box-shadow: var(--ombre); border-radius: 20px; height: 40px; padding: 0 18px; font-weight: 600; font-size: 14px }
 .petit #direct { display: none }
 .plein .moi { max-width: 82%; box-shadow: none }
 .plein .moi p { font-size: 25px }
 .plein .moi .long { -webkit-line-clamp: 5 }
-.suivi .dernier [data-etapes], .suivi .dernier .temps, .suivi .dernier .lui > .fichiers { display: none }
+.plein.suivi .dernier [data-etapes], .plein.suivi .dernier .temps, .plein.suivi .dernier .lui > .fichiers { display: none }
 #avance details:not([open]) .sous-etapes { display: none }
-#avance > .corps > details { margin-top: 14px }
+#avance .corps > details { margin-top: 14px }
 
 #suivi > * { flex: none }
 #suivi { grid-area: suivi; overflow-y: auto; scrollbar-width: none; margin: 0 -40px -24px; padding: 6px 40px 24px; display: flex; flex-direction: column; gap: 14px; min-height: 0 }
 #vue[hidden] ~ #avance, #vue[hidden] ~ #faits { max-width: 640px }
-#vue { position: relative }
-#vue img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #E8EBF1; border-radius: 22px; box-shadow: var(--ombre); cursor: zoom-in }
+.plein #vue .ecran > img, .plein #vue .panneau { border-radius: 22px; box-shadow: var(--ombre) }
+#vue .ecran > img { object-fit: contain }
+/* une commande cède un peu de hauteur pour que tout tienne sans défiler */
+#suivi > #vue:has(.texte-vu) { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 290px } #vue .texte-vu { flex: 0 1 auto; min-height: 0 } #vue figcaption { flex: none }
+#vue .panneau { font-size: 13.5px }
+#vue .panneau header { padding: 17px 24px 10px; font-size: 15px } #vue .haut-p { padding: 0 24px 12px } #vue .flot { padding: 12px 24px 18px } #vue .flot > .l { margin: 0 -24px; padding-left: 24px; padding-right: 24px }
+#vue .calme, #vue .reflexion, #vue .panneau .texte { font-size: 16px } #vue .recherche.mots { font-size: 36px }
 #vue figcaption { font-size: 14px; color: #3C414E; padding: 11px 4px 0 }
 #bobine { display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px }
 #bobine button { flex: none; width: 104px; aspect-ratio: 16 / 9; border-radius: 11px; overflow: hidden; opacity: .72; transition: opacity .15s }
@@ -310,8 +401,40 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 #bobine button.la { opacity: 1; box-shadow: 0 0 0 2.5px var(--encre) }
 #bobine img { width: 100%; height: 100%; object-fit: cover; display: block }
 #avance, #faits { padding: 20px 26px 22px }
+/* à gauche où il en est, à droite tout ce qu'il fait : même hauteur, le journal défile */
+#suivi { container-type: inline-size }
+#avance { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); column-gap: 40px }
+#avance.sans-schema, #avance.sans-journal { grid-template-columns: minmax(0, 1fr) }
+#avance.sans-schema > :first-child, #avance.sans-journal > :last-child { display: none }
+#avance > :last-child { display: flex; flex-direction: column; min-height: 204px; min-width: 0 }
+#avance .journal { flex: 1 1 0; min-height: 0 }
+.titre-journal { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; font-size: 15.5px; font-weight: 560; color: var(--doux); margin-bottom: 11px; line-height: 24px }
+.titre-journal .lien { padding: 0; color: var(--encre); font-weight: 600 }
+@container (max-width: 700px) { #avance { grid-template-columns: minmax(0, 1fr); row-gap: 18px } #avance > :last-child { min-height: 168px } }
 #suivi h2 { font-size: 18.5px; font-weight: 680; letter-spacing: -.02em; line-height: 1.3; margin-bottom: 14px }
 #faits .fichiers { margin-top: 0 }
+
+/* ───── côte à côte : une feuille par conversation, une seule saisie qui se pose sur celle où tu écris ───── */
+.cotes #fenetres { display: grid; grid-area: 2 / 1 / -1 / -1; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 16px; min-height: 0; margin: 0 -20px }
+.cotes .fenetre, .cotes .fenetre.active { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 16px 16px; border-radius: 36px; background: rgba(255, 255, 255, .5); transition: background .3s, box-shadow .3s }
+.cotes .fenetre.active { background: rgba(255, 255, 255, .92); box-shadow: var(--ombre) }
+.cotes .tete { display: flex; align-items: center; gap: 10px; padding: 17px 10px 10px; flex: none }
+.tete .etat { font-style: normal; display: block } .tete .etat:empty { display: none }
+.tete b { font-size: 21px; line-height: 1.25; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 2px 2px 0 }
+.tete span { flex: 1; font-size: 13.5px; color: var(--doux); white-space: nowrap; font-variant-numeric: tabular-nums } .tete em { font-style: normal; font-weight: 600; color: var(--soleil-texte) }
+.tete .lien { margin-left: 8px; opacity: 0; transition: opacity .15s, color .15s } .fenetre:hover .tete .lien, .fenetre.active .tete .lien, .tete .lien:focus-visible, .tete .lien.fort { opacity: 1 }
+.plein.cotes .fil { grid-area: auto; flex: 1; min-height: 0; transform: none; margin: 0 -16px; padding: 6px 26px 22px }
+.cotes .fil:empty::after { content: "On fait quoi ?"; align-self: center; margin: auto; font-size: 34px; font-weight: 700; letter-spacing: -.04em; color: var(--encre) } .cotes .fil:empty::before { display: none }
+.cotes .lui { background: none; box-shadow: none; padding: 6px 2px 4px; border-radius: 0; width: 100% }
+.cotes .moi { max-width: 88% } .cotes .moi p { font-size: 21px }
+.cotes .texte { font-size: 15.5px } .cotes .texte .phare { font-size: 18.5px }
+.cotes .suite { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px } .cotes .suite.sans-ecran { padding-left: 0 }
+@container (min-width: 700px) { .cotes .suite:not(.sans-ecran, .sans-liste) { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 28px } }
+.cotes .fenetre:not(.active) .cours .ici .place { background: center / 24px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-50 -50 100 100' stroke='%23E2683C' stroke-width='11' stroke-linecap='round'%3E%3Cpath d='M0-6V-46M0 6V32M6 0H42M-6 0H-36M4-4 30-30M-4 4-32 32M4 4 26 26M-4-4-24-24'/%3E%3C/svg%3E"); animation: tour 7s linear infinite }
+.cotes .pose { display: block; flex: none; height: 64px; border-radius: 32px; text-align: left; padding: 0 24px 3px; font-size: 22px; color: #6A7080; box-shadow: inset 0 0 0 1.5px rgba(20, 21, 26, .12); transition: box-shadow .2s, color .2s } .cotes .pose:hover { box-shadow: inset 0 0 0 1.5px var(--encre); color: var(--encre) }
+.cotes .active .pose { visibility: hidden; height: var(--hb, 64px) }
+.plein.cotes #bas { grid-area: auto; position: absolute; bottom: 40px; transform: none; transition: left .46s var(--sortie), width .46s var(--sortie) }
+.cotes #socle { box-shadow: inset 0 0 0 1.5px rgba(20, 21, 26, .16), 0 4px 18px rgba(20, 25, 45, .07) } .cotes #suivi, .cotes #direct { display: none }
 
 /* à la voix, tout se lit de plus loin */
 .voix .texte .phare, .plein .texte .phare { font-size: 21px }
@@ -327,9 +450,12 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 .voix.occupe:not(.parole) #ec-ecrire { align-self: center }
 .plein #place-ecoute { width: 112px; height: 112px }
 
+.plein.cotes.voix #ecoute { min-height: 124px; padding: 18px 20px 16px 20px; gap: 16px } .plein.cotes #place-ecoute { width: 64px; height: 64px } .plein.cotes.voix #ec-mots { font-size: 27px } .plein.cotes #ec-dis { font-size: 15px } .plein.cotes #ec-dis em { font-size: 20px }
+.plein.cotes.voix .texte { font-size: 16.5px } .plein.cotes.voix .texte .phare { font-size: 20px }
+
 /* Claude travaille dans tes fenêtres : la barre reste là, à 20 %, et les clics passent au travers */
 .change #scene, .change #orbe, .change #fond, .change #halo { opacity: 0 !important; transition: none !important }
-.discret #fil, .discret #barre, .discret #ecoute, .discret #pied, .discret #connexion, .discret #direct { display: none }
+.discret .fil, .discret #barre, .discret #ecoute, .discret #pied, .discret #connexion, .discret #direct { display: none }
 .discret.ouvert #orbe { opacity: .5 }
 .discret #socle { background: rgba(255, 255, 255, .2); box-shadow: 0 0 0 1px rgba(20, 21, 26, .1) }
 .discret.ouvert #socle { width: max-content; max-width: 800px; margin: 0 auto }

@@ -6,14 +6,16 @@ Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres pr
 
 - **Ctrl + Espace** : une petite barre apparaît en bas de l'écran. Écris, ou clique sur « Parler ».
 - **Plein écran** : tout le reste devient flou, la conversation est à gauche, et à droite tu vois ce que Claude regarde, où il en est et les fichiers qu'il a créés.
-- **Uniquement à la voix, si tu veux** : dis « Hey Claude » (à activer dans les réglages), parle normalement, Claude répond **à voix haute** avec une voix naturelle (voix neuronales Microsoft Edge). Tu peux lui couper la parole.
-- Quand Claude utilise la souris, la barre se fait toute petite et **Mini**, un petit soleil, montre où il clique et dit ce qu'il fait.
+- **Tout ce qu'il fait, en direct** : les commandes qu'il lance et ce qu'elles répondent, le code qui s'écrit, les recherches. Chaque ligne se rouvre d'un clic, même après.
+- **Plusieurs conversations en même temps** (Ctrl + T, quatre au plus) : côte à côte en plein écran, en onglets sinon. Chacune a son Claude et avance de son côté.
+- **Uniquement à la voix, si tu veux** : dis « Hey Claude » (à activer dans les réglages), parle normalement, Claude répond **à voix haute** avec une voix naturelle (le son est fabriqué par le serveur de Hey Claude : le texte lu y passe, il n’y est pas enregistré). Tu peux lui couper la parole.
+- Quand Claude utilise la souris, la barre se fait toute petite et **Mini**, un petit soleil, montre où il clique et dit ce qu'il fait. Une seule conversation tient la souris à la fois, et **Échap arrête tout**.
 - Une **icône presque invisible** (10 % d'opacité, réglable) peut rester à l'écran ; elle s'éclaire quand Claude travaille.
 - Glisse un fichier dans la barre, ou colle une image (Ctrl + V) : il est joint à ta demande.
 - Depuis le téléphone : la web app mobile pilote Hey Claude à distance.
 - Livrée avec deux plugins Claude Code :
   - **econome** : économise les tokens (cartes du code, choix automatique du modèle et de l'effort, compaction) ;
-  - **pilote** : Claude peut voir l'écran et utiliser la souris et le clavier (arrêt d'urgence : souris dans le coin haut-gauche).
+  - **pilote** : Claude peut voir l'écran et utiliser la souris et le clavier (pour l'arrêter : Échap, ou la souris dans le coin haut-gauche).
 
 ## Installation
 
@@ -56,7 +58,7 @@ claude plugin install pilote@claude-barre
 cd rust
 cargo tauri dev        # ou : npx @tauri-apps/cli@2 dev
 cargo tauri build      # installeur dans rust/target/release/bundle/nsis/
-cargo test             # jeton de la voix, etc.
+cargo test             # essais du code
 ```
 
 `powershell -File scripts/sync-plugins.ps1` recopie les plugins depuis ~/.claude/mes-plugins.

@@ -1,5 +1,5 @@
-﻿// Claude Code en mode headless : UN processus gardé ouvert et prêt (stream-json en entrée et en sortie),
-// la réponse part à la page (et au téléphone) au fil de l'eau.
+﻿// Claude Code en mode headless : un processus par fenêtre de conversation, gardé ouvert et prêt (stream-json en
+// entrée et en sortie). Chacun travaille de son côté ; tout ce qu'il fait part à la page au fil de l'eau.
 use crate::outils::*;
 use crate::{emettre, envoyer, VISIBLE};
 use base64::Engine;
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -35,26 +35,93 @@ pub struct Moteur {
     mort: bool,
     erreurs: Arc<Mutex<String>>,
     debut: u64,
+    reprise: Option<String>, // la session avec laquelle il a été lancé
+    tours: u32,
+    dernier: u64,         // dernier signe de vie
+    compacte: bool,       // il range sa mémoire : c'est long et silencieux
+    outils: Vec<Outil>,   // lancés, pas encore revenus
+    taches: Vec<Tache>,   // commandes qui tournent, devant ou derrière
+    a_dire: Vec<String>,  // messages envoyés que Claude n'a pas encore pris
+    annonce: Vec<String>, // commandes de derrière dont la page est au courant
+    coupe: bool,          // on vient de lui faire lâcher une attente : la fin de ce tour n'est pas une erreur
+}
+struct Outil {
+    id: String,
+    nom: String,
+    depuis: u64,
+    sous: bool,
+    laisse: bool, // on lui a déjà demandé de continuer derrière
+}
+struct Tache {
+    id: String,
+    outil: String,
+    titre: String,
+    depuis: u64,
+    fond: bool,
+    taille: u64,
+    demandee: bool,
 }
 
-pub struct Etat {
-    pub occupe: bool,
-    pub session_id: Option<String>,
-    pub session_derniere: u64,
-    pub session_conv: Option<String>,
+/// Une fenêtre de conversation : son Claude, sa session, sa réponse en cours.
+#[derive(Default)]
+struct Conv {
+    id: u64,
+    occupe: bool,
+    session_id: Option<String>,
+    session_derniere: u64,
+    session_conv: Option<String>,
     moteur: Option<Moteur>,
-    conv_etat: HashMap<String, ConvEtat>,
-    n_moteur: u64,
     fin_recue: bool,
     derniere_reponse: String,
+    contexte_tokens: u64,
+    derniere_sous: u64,
+    echecs_rapides: u32,
+    relances: u32, // relancé tout seul pendant cette demande
+    balises: Balises,
+    activite: u64, // dernière fois que son Claude a servi
+    ecrit: String, // l'outil dont Claude est en train d'écrire la commande
+    modele_avant: Option<String>, // celui de la conversation oubliée, pour « continue »
+}
+pub struct Etat {
+    convs: Vec<Conv>,
+    active: u64, // la fenêtre où l'on écrit
+    conv_etat: HashMap<String, ConvEtat>,
+    n_moteur: u64,
     pub usage: Value,
-    pub contexte_tokens: u64,
     pub histo: Value,
     pub quitter: bool,
-    derniere_sous: u64,
     n_capture: u64,
-    echecs_rapides: u32,
-    balises: Balises,
+}
+impl Etat {
+    /// la fenêtre `id`, créée si la page (ou le téléphone) vient de l'ouvrir
+    fn c(&mut self, id: u64) -> &mut Conv {
+        let i = self.convs.iter().position(|c| c.id == id).unwrap_or_else(|| {
+            self.convs.push(Conv { id, ..Default::default() });
+            self.convs.len() - 1
+        });
+        &mut self.convs[i]
+    }
+    fn existe(&self, id: u64) -> bool {
+        self.convs.iter().any(|c| c.id == id)
+    }
+    fn conv_du_moteur(&self, id: u64) -> Option<u64> {
+        self.convs.iter().find(|c| c.moteur.as_ref().is_some_and(|m| m.id == id)).map(|c| c.id)
+    }
+    /// celle du téléphone : la dernière qu'il a suivie, sinon celle où l'on écrit
+    fn du_telephone(&self) -> u64 {
+        let t = TEL.load(Ordering::SeqCst);
+        if self.existe(t) { t } else { self.active }
+    }
+}
+/// la fenêtre que suit le téléphone (lue par distant.rs, sans prendre ETAT)
+pub static TEL: AtomicU64 = AtomicU64::new(1);
+/// la fenêtre où l'on écrit (lue par fenetres.rs, sans prendre ETAT)
+pub static ACTIVE: AtomicU64 = AtomicU64::new(1);
+
+/// un évènement d'une fenêtre, pour la page et le téléphone
+pub fn dire(conv: u64, mut m: Value) {
+    m["conv"] = json!(conv);
+    envoyer(m);
 }
 
 /// Repères que Claude glisse dans son texte : « [[plan: ouvrir Word | écrire la lettre]] » annonce ce qu'il va faire,
@@ -132,32 +199,41 @@ pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
         }
     }
     Mutex::new(Etat {
-        occupe: false,
-        session_id: None,
-        session_derniere: 0,
-        session_conv: None,
-        moteur: None,
+        convs: vec![Conv { id: 1, ..Default::default() }],
+        active: 1,
         conv_etat: HashMap::new(),
         n_moteur: 0,
-        fin_recue: false,
-        derniere_reponse: String::new(),
         usage: json!({ "cinq": null, "semaine": null, "maj": 0 }),
-        contexte_tokens: 0,
         histo,
         quitter: false,
-        derniere_sous: 0,
         n_capture: 0,
-        echecs_rapides: 0,
-        balises: Balises::default(),
     })
 });
 
 fn captures_dossier() -> PathBuf {
     DONNEES.join("captures")
 }
+/// les commandes et fichiers d'une demande, à part de l'historique (un petit fichier chacune)
+fn travaux_dossier() -> PathBuf {
+    DONNEES.join("travaux")
+}
 
 // ───────── réglages du moteur ─────────
-// seuls les plugins utiles à la barre (pilote) sont chargés, sans serveurs MCP : démarrage rapide
+/// L'econome que la barre peut charger : activé par l'utilisateur, et assez récent pour avoir son profil « Hey Claude » (0.12, hooks/hey.ts).
+fn econome_actif() -> Option<String> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| accueil().join(".claude"));
+    let lire = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    let (st, inst) = (lire(base.join("settings.json")), lire(base.join("plugins").join("installed_plugins.json")));
+    ["econome@mes-plugins", "econome@claude-barre"].into_iter().find(|k| {
+        let recent = inst["plugins"][*k].as_array().is_some_and(|l| l.iter().any(|x| x["installPath"].as_str().is_some_and(|p| PathBuf::from(p).join("hooks").join("hey.ts").exists())));
+        // /eco on ou off, gardé par le plugin
+        let nom = format!("{}-", k.replace('@', "_"));
+        let allume = || std::fs::read_dir(base.join("plugins").join("store")).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with(&nom) && lire(f.path())["actif"] == true);
+        st["enabledPlugins"][*k] == true && recent && allume()
+    }).map(String::from)
+}
+
+// seuls les plugins utiles à la barre (pilote, econome) sont chargés, sans serveurs MCP : démarrage rapide
 fn reglages_moteur() -> String {
     let mut plugins = serde_json::Map::new();
     if let Ok(t) = std::fs::read_to_string(accueil().join(".claude").join("settings.json")) {
@@ -172,7 +248,10 @@ fn reglages_moteur() -> String {
     for k in ["econome@mes-plugins", "econome@claude-barre", "sculpteur@mes-plugins"] {
         plugins.insert(k.into(), json!(false));
     }
-    json!({ "enabledPlugins": plugins, "modelSettings": { "claude-sonnet-5-6": { "effortLevel": "medium" }, "claude-opus-5-6": { "effortLevel": "high" } } }).to_string()
+    if let Some(k) = econome_actif() {
+        plugins.insert(k, json!(true));
+    }
+    json!({ "enabledPlugins": plugins, "showThinkingSummaries": true, "skillListingMaxDescChars": 160, "language": "french", "modelSettings": { "claude-sonnet-5-6": { "effortLevel": "medium" }, "claude-opus-5-6": { "effortLevel": "high" } } }).to_string()
 }
 
 // trois niveaux, choisis instantanément (sans appel à un modèle) :
@@ -200,7 +279,24 @@ fn choisir_modele(q: &str, avant: Option<&str>, joints: bool) -> &'static str {
     "sonnet"
 }
 
-// règles econome (cartes, atelier, leçons) jointes une fois par conversation à la première demande de code
+/// « continue », « on en était où » : le fil d'avant reprend, même quand la conversation est neuve
+static RE_SUITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?iu)^\s*(?:(?:ok|bon|vas[- ]?y|et|alors|allez)\s+)*(?:contin\p{L}*|reprend\p{L}*|la suite|on (?:en )?[ée]tait|on en est o[uù]|o[uù] (?:on )?en (?:est|[ée]tait|es)|tu en es o[uù]|[çc]a en est o[uù]|on reprend\p{L}*|finis|termine)(?:$|[^\p{L}])").unwrap());
+fn demande_suite(q: &str) -> bool {
+    q.chars().count() <= 160 && RE_SUITE.is_match(q)
+}
+
+/// L'écho est-il le nôtre ? Un plugin peut glisser ses propres messages : ils ne comptent pas comme pris.
+fn echo_de(contenu: &Value, attendu: &str) -> bool {
+    let plat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let recu = match contenu {
+        Value::String(t) => plat(t),
+        Value::Array(l) => plat(&l.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ")),
+        _ => return false,
+    };
+    recu.contains(&plat(attendu).chars().take(300).collect::<String>())
+}
+
+// Secours quand le plugin econome n'est pas là : règles (cartes, atelier, leçons) jointes une fois par conversation à la première demande de code
 fn regles_econome() -> String {
     let base = accueil().join(".claude").join("econome");
     let b = base.to_string_lossy().replace('\\', "/");
@@ -239,7 +335,8 @@ fn maj_usage(e: &mut Etat, rl: &Value) {
 }
 pub fn usage_complet(e: &Etat) -> Value {
     let mut u = e.usage.clone();
-    u["contexte"] = json!(e.contexte_tokens);
+    let t = e.du_telephone();
+    u["contexte"] = json!(e.convs.iter().find(|c| c.id == t).map(|c| c.contexte_tokens).unwrap_or(0));
     u
 }
 fn envoyer_usage(e: &Etat) {
@@ -282,7 +379,7 @@ pub fn lire_usage_compte() {
 }
 
 // ───────── processus Claude Code ─────────
-fn lancer_moteur(e: &mut Etat, reprise: Option<String>) -> bool {
+fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
     if e.quitter || !crate::installation::CONNECTE.load(Ordering::SeqCst) {
         return false;
     }
@@ -298,12 +395,22 @@ fn lancer_moteur(e: &mut Etat, reprise: Option<String>) -> bool {
     args.push(reglages_moteur());
     args.push("--model".into());
     args.push("sonnet".into());
+    // inutiles dans la barre, mais relus à chaque étape avec leur mode d'emploi
+    args.push("--disallowedTools".into());
+    args.push("ScheduleWakeup,ReportFindings,ListAgents".into());
     if let Some(r) = &reprise {
         args.push("--resume".into());
         args.push(r.clone());
     }
     let mut cmd = commande(&claude);
-    cmd.args(&args).current_dir(dossier_travail()).env("CLAUDE_BARRE", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // lancée depuis une session Claude Code (VS Code…), la barre hériterait de son identité : outils en trop, 10 000 tokens de plus
+    for (k, _) in std::env::vars_os() {
+        let n = k.to_string_lossy().to_uppercase();
+        if n == "CLAUDECODE" || n == "CLAUDE_PID" || n == "CLAUDE_EFFORT" || n.starts_with("CLAUDE_AGENT_SDK") || ["ENTRYPOINT", "SESSION", "CHILD", "HOST_", "MESSAGING", "EXECPATH", "SSE_PORT", "STARTER", "STARTUP", "EMIT_", "QUESTION_", "ENABLE_"].iter().any(|x| n.starts_with(&format!("CLAUDE_CODE_{}", x))) {
+            cmd.env_remove(&k);
+        }
+    }
+    cmd.args(&args).current_dir(dossier_travail()).env("CLAUDE_BARRE", "1").env("HEY_CLAUDE_FENETRE", c.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut enfant = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
@@ -318,11 +425,12 @@ fn lancer_moteur(e: &mut Etat, reprise: Option<String>) -> bool {
     let stdout = enfant.stdout.take().unwrap();
     let mut stderr = enfant.stderr.take().unwrap();
     let conv = reprise.as_ref().and_then(|r| e.conv_etat.get(r).cloned()).unwrap_or_default();
-    e.moteur = Some(Moteur {
+    e.c(c).activite = maintenant_ms();
+    e.c(c).moteur = Some(Moteur {
         id,
         pid: enfant.id(),
         stdin,
-        session: reprise,
+        session: reprise.clone(),
         modele: "sonnet".into(),
         en_cours: false,
         envoyes: 0,
@@ -332,6 +440,15 @@ fn lancer_moteur(e: &mut Etat, reprise: Option<String>) -> bool {
         mort: false,
         erreurs: erreurs.clone(),
         debut: maintenant_ms(),
+        reprise,
+        tours: 0,
+        dernier: maintenant_ms(),
+        compacte: false,
+        outils: vec![],
+        taches: vec![],
+        a_dire: vec![],
+        annonce: vec![],
+        coupe: false,
     });
     let err2 = erreurs.clone();
     std::thread::spawn(move || {
@@ -365,36 +482,253 @@ fn ecrire(m: &mut Moteur, v: Value) {
     let _ = m.stdin.write_all(format!("{}\n", v).as_bytes());
     let _ = m.stdin.flush();
 }
+/// un ordre à Claude Code lui-même (changer de modèle, laisser une commande tourner derrière…)
+fn ordonner(m: &mut Moteur, cle: &str, ordre: Value) {
+    ecrire(m, json!({ "type": "control_request", "request_id": cle, "request": ordre }));
+}
+fn dire_a_claude(m: &mut Moteur, texte: String) {
+    ecrire(m, json!({ "type": "user", "message": { "role": "user", "content": texte } }));
+    m.a_dire.push(texte);
+}
+fn regler_modele(m: &mut Moteur, modele: &str) {
+    if m.modele != modele {
+        m.modele = modele.into();
+        ordonner(m, &format!("m{}", maintenant_ms()), json!({ "subtype": "set_model", "model": modele }));
+    }
+}
+/// Les outils longs qui bloquent la réponse passent derrière : Claude reprend la main tout de suite, et sera prévenu à la fin.
+fn passer_derriere(m: &mut Moteur, quels: impl Fn(&Outil) -> bool) {
+    let ids: Vec<String> = m.outils.iter_mut().filter(|o| !o.sous && !o.laisse && quels(o)).map(|o| { o.laisse = true; o.id.clone() }).collect();
+    for id in ids {
+        ordonner(m, &format!("f{}", id), json!({ "subtype": "background_tasks", "tool_use_id": id }));
+    }
+}
+
+/// Un message vient d'arriver : ce qui faisait attendre Claude est lâché, il répond tout de suite. Une commande continue derrière.
+fn liberer(m: &mut Moteur) {
+    // il attendait seulement la fin d'une commande déjà derrière : on coupe l'attente, pas la commande
+    if !m.outils.is_empty() && m.outils.iter().all(|o| !o.sous && o.nom == "TaskOutput") {
+        m.coupe = true;
+        ordonner(m, &format!("i{}", maintenant_ms()), json!({ "subtype": "interrupt" }));
+        return;
+    }
+    passer_derriere(m, |o| est_commande(&o.nom) || matches!(o.nom.as_str(), "Agent" | "Task"));
+}
+
+/// ce qui se passe autour de la réponse : commandes qui tournent, mémoire rangée, serveurs chargés
+fn coulisses(conv: u64, m: &mut Moteur, j: &Value) {
+    let s = |k: &str| j[k].as_str().unwrap_or("").to_string();
+    match j["subtype"].as_str().unwrap_or("") {
+        "task_started" if j["task_type"] == "local_bash" => {
+            m.taches.push(Tache { id: s("task_id"), outil: s("tool_use_id"), titre: s("description"), depuis: maintenant_ms(), fond: j["is_backgrounded"] == true, taille: 0, demandee: false });
+        }
+        "task_updated" => {
+            let id = s("task_id");
+            if j["patch"]["is_backgrounded"] == true {
+                m.taches.iter_mut().filter(|t| t.id == id).for_each(|t| t.fond = true);
+            }
+            if j["patch"]["status"].is_string() {
+                let fini = j["patch"]["status"] != "running";
+                if fini {
+                    if let Some(t) = m.taches.iter().find(|t| t.id == id && t.fond) {
+                        dire(conv, json!({ "k": "derriere-fini", "id": t.outil, "rate": j["patch"]["status"] != "completed" }));
+                    }
+                    m.taches.retain(|t| t.id != id);
+                }
+            }
+        }
+        "background_tasks_changed" => {
+            let l = j["tasks"].as_array().cloned().unwrap_or_default();
+            m.taches.retain(|t| !t.fond || l.iter().any(|x| x["task_id"] == t.id.as_str()));
+        }
+        "status" => {
+            let c = j["status"] == "compacting";
+            if c && !m.compacte && m.en_cours {
+                dire(conv, json!({ "k": "statut", "t": "Je range ma mémoire pour continuer, ça peut prendre une minute" }));
+            }
+            m.compacte = c;
+        }
+        "api_retry" => dire(conv, json!({ "k": "statut", "t": format!("Les serveurs de Claude sont chargés, nouvel essai ({})", j["attempt"].as_u64().unwrap_or(1)) })),
+        _ => {}
+    }
+    dire_derriere(conv, m);
+}
+/// la page sait à tout moment quelles commandes tournent encore derrière
+fn dire_derriere(conv: u64, m: &mut Moteur) {
+    let ids: Vec<String> = m.taches.iter().filter(|t| t.fond).map(|t| t.id.clone()).collect();
+    if ids == m.annonce {
+        return;
+    }
+    m.annonce = ids;
+    let l: Vec<Value> = m.taches.iter().filter(|t| t.fond).map(|t| json!({ "id": t.outil, "t": t.titre, "depuis": t.depuis })).collect();
+    dire(conv, json!({ "k": "derriere", "l": l }));
+}
+
+const COMMANDE_LONGUE_MS: u64 = 45_000;
+fn est_commande(nom: &str) -> bool {
+    matches!(nom, "Bash" | "PowerShell")
+}
+/// combien de temps un outil peut rester muet avant qu'on le croie figé (les commandes ont déjà leur propre limite)
+fn patience(nom: &str) -> u64 {
+    match nom {
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Grep" | "Glob" | "ToolSearch" | "Skill" | "WebSearch" | "WebFetch" | "TodoWrite" => 150,
+        n if n.starts_with("mcp__pilote__") => 200, // sans un geste : voir battement
+        _ => 660,
+    }
+}
+fn fige(m: &Moteur, conv: u64, t: u64) -> bool {
+    let s = m.outils.iter().map(|o| patience(&o.nom)).max().unwrap_or(if m.compacte { 270 } else { 150 });
+    if !m.en_cours || t.saturating_sub(m.dernier) <= s * 1000 {
+        return false;
+    }
+    // Mini peut travailler plusieurs minutes d'affilée : tant qu'elle bouge, rien n'est figé
+    let pilote = m.outils.iter().any(|o| o.nom.starts_with("mcp__pilote__"));
+    !(pilote && t.saturating_sub(crate::mini::battement(conv)) <= s * 1000)
+}
+/// Rien ne reste figé : la sortie des commandes en direct, une commande longue qui passe derrière, un Claude muet relancé.
+fn garder_en_vie() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(700));
+        let mut g = ETAT.lock().unwrap();
+        let e = &mut *g;
+        if e.quitter {
+            break;
+        }
+        let (visible, t) = (VISIBLE.load(Ordering::SeqCst), maintenant_ms());
+        let mut figes = vec![];
+        for c in e.convs.iter_mut() {
+            let Some(m) = c.moteur.as_mut() else { continue };
+            if visible {
+                let ids: Vec<String> = m.taches.iter_mut().filter(|x| !x.demandee).map(|x| { x.demandee = true; x.id.clone() }).collect();
+                for id in ids {
+                    ordonner(m, &format!("s{}", id), json!({ "subtype": "get_task_output", "task_id": id }));
+                }
+            }
+            if m.en_cours {
+                passer_derriere(m, |o| est_commande(&o.nom) && t.saturating_sub(o.depuis) > COMMANDE_LONGUE_MS);
+                if fige(m, c.id, t) {
+                    figes.push(c.id);
+                }
+            }
+        }
+        for conv in figes {
+            relancer(e, conv, "muet");
+        }
+    });
+}
+
+/// Claude s'est figé ou arrêté en plein travail : un moteur neuf reprend la même conversation, là où elle en était.
+fn relancer(e: &mut Etat, conv: u64, cause: &str) {
+    let c = e.c(conv);
+    let Some(mut m) = c.moteur.take() else { return };
+    m.en_cours = false;
+    noter(format!("moteur relancé en plein travail ({}, fenêtre {}, outils {:?})", cause, conv, m.outils.iter().map(|o| o.nom.as_str()).collect::<Vec<_>>()));
+    if cause == "muet" {
+        tuer_arbre(m.pid);
+    }
+    c.relances += 1;
+    let trop = c.relances > 2;
+    let jamais_pris = m.consommes == 0;
+    // la session n'existe pour de bon qu'une fois le premier message pris
+    let s = if cause == "session perdue" { None } else if jamais_pris && m.tours == 0 { m.reprise.clone() } else { c.session_id.clone() };
+    c.session_id = s.clone();
+    crate::mini::finir(conv, "");
+    let lance = lancer_moteur(e, conv, s);
+    let c = e.c(conv);
+    if trop || !lance {
+        dire(conv, json!({ "k": "erreur", "t": "Claude ne répond plus, même relancé deux fois. Ta conversation est gardée : redemande-lui dans un moment." }));
+        c.occupe = false;
+        dire(conv, json!({ "k": "fin", "arrete": true }));
+        return;
+    }
+    let restes = m.a_dire.join("\n\n");
+    let n = c.moteur.as_mut().unwrap();
+    n.conv = m.conv.clone();
+    regler_modele(n, &m.modele);
+    let texte = if jamais_pris {
+        restes
+    } else {
+        let quoi = m.outils.iter().map(|o| o.nom.as_str()).collect::<Vec<_>>().join(", ");
+        let quoi = if quoi.is_empty() { String::new() } else { format!(" pendant : {}", quoi) };
+        format!("(Message automatique de Hey Claude, pas de l'utilisateur : ta réponse s'est figée{}, et tu viens d'être relancé. Reprends là où tu en étais, sans refaire ce qui est déjà fait, et sans relancer de la même façon ce qui a figé.){}{}", quoi, if restes.is_empty() { "" } else { "\n\nL'utilisateur a ajouté entre-temps :\n" }, restes)
+    };
+    n.en_cours = true;
+    n.envoyes = 1;
+    n.consommes = 0;
+    dire_a_claude(n, texte);
+    c.occupe = true;
+    c.fin_recue = false;
+    c.balises = Balises::default();
+    c.ecrit.clear();
+    dire(conv, json!({ "k": "relance" }));
+}
 
 fn ligne_moteur(id: u64, j: Value) {
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
-    let courant = e.moteur.as_ref().map(|m| m.id == id).unwrap_or(false);
-    if let Some(sid) = j["session_id"].as_str() {
-        if courant {
-            let m = e.moteur.as_mut().unwrap();
-            m.session = Some(sid.to_string());
-            e.conv_etat.insert(sid.to_string(), m.conv.clone());
-        }
-    }
     if j["type"] == "rate_limit_event" {
         maj_usage(e, &j["rate_limit_info"]);
         return;
     }
-    if !courant || !e.moteur.as_ref().unwrap().en_cours {
+    let Some(conv) = e.conv_du_moteur(id) else { return };
+    let i = e.convs.iter().position(|c| c.id == conv).unwrap();
+    let c = &mut e.convs[i];
+    let m = c.moteur.as_mut().unwrap();
+    if j["type"] == "control_response" {
+        // la sortie d'une commande, pendant qu'elle tourne
+        let r = &j["response"];
+        if let Some(t) = r["request_id"].as_str().and_then(|k| k.strip_prefix('s')).and_then(|k| m.taches.iter_mut().find(|t| t.id == k)) {
+            t.demandee = false;
+            let taille = r["response"]["total_bytes"].as_u64().unwrap_or(0);
+            if taille != t.taille {
+                t.taille = taille;
+                dire(conv, json!({ "k": "sortie-direct", "id": t.outil, "t": couper(r["response"]["output"].as_str().unwrap_or(""), 0, 5_000) }));
+            }
+        }
         return;
     }
-    let m = e.moteur.as_mut().unwrap();
-    m.attente += 1;
+    m.dernier = maintenant_ms();
+    if let Some(sid) = j["session_id"].as_str() {
+        m.session = Some(sid.to_string());
+        e.conv_etat.insert(sid.to_string(), m.conv.clone());
+    }
+    if j["type"] == "system" {
+        coulisses(conv, m, &j);
+    }
     let sans_parent = j["parent_tool_use_id"].is_null();
+    if !m.en_cours {
+        // une commande laissée derrière vient de finir : Claude reprend la parole de lui-même
+        if !(sans_parent && (j["type"] == "assistant" || (j["type"] == "stream_event" && j["event"]["type"] == "message_start"))) {
+            return;
+        }
+        m.en_cours = true;
+        m.envoyes = 1;
+        m.consommes = 1;
+        c.occupe = true;
+        c.fin_recue = false;
+        c.relances = 0;
+        c.balises = Balises::default();
+        c.ecrit.clear();
+        noter(format!("Claude reprend de lui-même (fenêtre {})", conv));
+        dire(conv, json!({ "k": "debut", "suite": true, "modele": m.modele }));
+    }
+    m.attente += 1;
     // nos messages reviennent en écho quand Claude les prend (au début du tour, ou en cours de tour s'ils ont été ajoutés)
     if j["type"] == "user" && sans_parent {
-        let c = &j["message"]["content"];
-        let echo = c.is_string() || c.as_array().map(|a| !a.iter().any(|b| b["type"] == "tool_result")).unwrap_or(false);
+        let t = &j["message"]["content"];
+        let echo = t.is_string() || t.as_array().map(|a| !a.iter().any(|b| b["type"] == "tool_result")).unwrap_or(false);
         if echo {
-            m.consommes += 1;
+            // plusieurs messages ajoutés peuvent revenir en un seul écho
+            let avant = m.a_dire.len();
+            while m.a_dire.first().is_some_and(|x| echo_de(t, x)) {
+                m.a_dire.remove(0);
+                m.consommes += 1;
+            }
+            if m.a_dire.len() == avant {
+                return;
+            }
             if m.consommes > 1 {
-                envoyer(json!({ "k": "pris" }));
+                dire(conv, json!({ "k": "pris" }));
             }
             return;
         }
@@ -402,141 +736,205 @@ fn ligne_moteur(id: u64, j: Value) {
     if j["type"] == "assistant" && sans_parent {
         let u = &j["message"]["usage"];
         if u.is_object() {
-            e.contexte_tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+            m.compacte = false;
+            c.contexte_tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0);
         }
     }
-    traiter(e, &j);
+    // les outils en cours : lancés ici, retirés quand leur résultat revient
+    for b in j["message"]["content"].as_array().into_iter().flatten() {
+        if b["type"] == "tool_use" {
+            m.outils.push(Outil { id: b["id"].as_str().unwrap_or("").into(), nom: b["name"].as_str().unwrap_or("").into(), depuis: maintenant_ms(), sous: !sans_parent, laisse: b["input"]["run_in_background"] == true });
+        } else if b["type"] == "tool_result" {
+            m.outils.retain(|o| b["tool_use_id"] != o.id.as_str());
+            m.taches.retain(|t| t.fond || b["tool_use_id"] != t.outil.as_str());
+        }
+    }
+    traiter(e, conv, &j);
     if j["type"] == "result" {
-        let m = e.moteur.as_mut().unwrap();
+        let m = e.c(conv).moteur.as_mut().unwrap();
         // un message ajouté pendant le travail et pas encore pris : Claude enchaîne un tour de plus
         if m.consommes < m.envoyes {
-            envoyer(json!({ "k": "bloc" }));
+            dire(conv, json!({ "k": "bloc" }));
             let attente = m.attente;
+            // rien de pris encore : c'est la fin d'un rangement de mémoire, la vraie réponse arrive
+            let patience = if m.consommes == 0 { 60 } else { 8 };
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(8));
+                std::thread::sleep(Duration::from_secs(patience));
                 let mut e = ETAT.lock().unwrap();
-                if e.moteur.as_ref().map(|m| m.id == id && m.attente == attente).unwrap_or(false) {
-                    fin_tour(&mut e, 0);
+                if e.existe(conv) && e.c(conv).moteur.as_ref().map(|m| m.id == id && m.attente == attente).unwrap_or(false) {
+                    fin_tour(e.c(conv), 0);
                 }
             });
         } else {
-            fin_tour(e, 0);
+            fin_tour(e.c(conv), 0);
         }
     }
 }
 
 fn fin_moteur(id: u64, code: i32) {
     let mut e = ETAT.lock().unwrap();
-    let Some(m) = e.moteur.as_ref() else { return };
-    if m.id != id {
-        return;
-    }
+    let Some(conv) = e.conv_du_moteur(id) else { return };
+    let c = e.c(conv);
+    let m = c.moteur.as_ref().unwrap();
     let vecu = maintenant_ms().saturating_sub(m.debut);
     let derniere = m.erreurs.lock().unwrap().trim().lines().last().unwrap_or("").to_string();
-    if m.en_cours {
-        if !e.fin_recue {
-            envoyer(json!({ "k": "erreur", "t": if derniere.is_empty() { format!("Claude s'est arrêté (code {})", code) } else { derniere.clone() } }));
-        }
-        fin_tour(&mut e, code);
+    // une session effacée du disque bloquerait toutes les demandes suivantes : on repart d'une neuve
+    let perdue = derniere.contains("No conversation found");
+    // mort-né (compte déconnecté, installation cassée) : on montre l'erreur. S'il avait pris la demande, il repart.
+    if m.en_cours && !c.fin_recue && c.relances < 2 && (perdue || vecu > 8000 || m.consommes > 0) {
+        relancer(&mut e, conv, if perdue { "session perdue" } else { "arrêté" });
+        return;
     }
-    e.moteur.as_mut().unwrap().mort = true;
-    e.moteur = None;
+    if perdue {
+        c.session_id = None;
+    }
+    if m.en_cours {
+        if !c.fin_recue {
+            dire(conv, json!({ "k": "erreur", "t": if derniere.is_empty() { format!("Claude s'est arrêté (code {})", code) } else { derniere.clone() } }));
+        }
+        fin_tour(c, code);
+    }
+    c.moteur = None;
     noter(format!("moteur arrêté (code {}) {}", code, derniere.chars().take(200).collect::<String>()));
     // un moteur qui meurt tout de suite plusieurs fois : on arrête de le relancer en boucle
-    e.echecs_rapides = if vecu < 8000 { e.echecs_rapides + 1 } else { 0 };
-    if e.quitter || e.echecs_rapides >= 4 {
-        if e.echecs_rapides >= 4 {
-            noter("moteur : trop d'échecs de suite, relance à la prochaine demande");
-        }
+    c.echecs_rapides = if vecu < 8000 { c.echecs_rapides + 1 } else { 0 };
+    let trop = c.echecs_rapides >= 4;
+    if trop {
+        noter("moteur : trop d'échecs de suite, relance à la prochaine demande");
+    }
+    if e.quitter || trop {
         return;
     }
     drop(e);
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1500));
         let mut e = ETAT.lock().unwrap();
-        if e.moteur.is_none() && !e.quitter {
-            let s = e.session_id.clone();
-            lancer_moteur(&mut e, s);
+        // les autres fenêtres dorment : leur Claude se relance quand on y revient
+        if e.active == conv && e.c(conv).moteur.is_none() && !e.quitter {
+            let s = e.c(conv).session_id.clone();
+            lancer_moteur(&mut e, conv, s);
         }
     });
 }
 
-fn tuer_moteur(e: &mut Etat) {
-    if let Some(mut m) = e.moteur.take() {
+fn tuer_moteur(c: &mut Conv) {
+    if let Some(mut m) = c.moteur.take() {
         m.en_cours = false;
         tuer_arbre(m.pid);
     }
 }
 
 /// conversation changée (nouvelle, historique) : le moteur chaud suit tout de suite
-pub fn prechauffer(e: &mut Etat) {
-    if e.occupe || e.quitter {
+fn prechauffer(e: &mut Etat, conv: u64) {
+    if e.quitter || e.c(conv).occupe {
         return;
     }
-    let ok = e.moteur.as_ref().map(|m| m.session == e.session_id).unwrap_or(false);
-    if !ok {
-        tuer_moteur(e);
-        let s = e.session_id.clone();
-        lancer_moteur(e, s);
+    let c = e.c(conv);
+    if !c.moteur.as_ref().is_some_and(|m| m.session == c.session_id && !m.mort) {
+        tuer_moteur(c);
+        let s = c.session_id.clone();
+        lancer_moteur(e, conv, s);
     }
 }
 
-/// dernière fois que Claude Code a servi (demande, fin de réponse, ouverture de la barre)
-static ACTIVITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static VEILLE_LANCEE: AtomicBool = AtomicBool::new(false);
 const VEILLE_APRES_MS: u64 = 5 * 60 * 1000;
+const VEILLE_RANGER_MS: u64 = 62 * 60 * 1000;
 
 pub fn demarrer_moteur() {
-    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
     {
         let mut e = ETAT.lock().unwrap();
-        if e.moteur.is_none() {
-            lancer_moteur(&mut e, None);
+        let a = e.active;
+        if e.c(a).moteur.is_none() {
+            lancer_moteur(&mut e, a, None);
         }
     }
-    // Claude Code (~300 Mo) est mis en veille quand il ne sert pas ; il se réveille à l'ouverture de la barre
+    // Claude Code (~300 Mo) est mis en veille quand il ne sert pas ; il se réveille à l'ouverture de la barre, ou
+    // quand on revient dans sa fenêtre
     if !VEILLE_LANCEE.swap(true, Ordering::SeqCst) {
+        garder_en_vie();
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(30));
             let mut e = ETAT.lock().unwrap();
             if e.quitter {
                 break;
             }
-            let inactif = maintenant_ms().saturating_sub(ACTIVITE.load(Ordering::SeqCst)) > VEILLE_APRES_MS;
-            if e.moteur.is_some() && !e.occupe && !VISIBLE.load(Ordering::SeqCst) && inactif {
-                tuer_moteur(&mut e);
-                noter("moteur en veille (inactif)");
+            let (active, visible, t) = (e.active, VISIBLE.load(Ordering::SeqCst), maintenant_ms());
+            let plusieurs = e.convs.len() > 1;
+            for c in e.convs.iter_mut() {
+                // une grosse conversation gardée : econome range sa mémoire avant l'heure, tant que la relire ne coûte presque rien
+                let ranger = plusieurs && c.contexte_tokens > 100_000 && c.moteur.as_ref().is_some_and(|m| m.conv.modele.as_deref() == Some("opus")) && econome_actif().is_some();
+                // une commande tourne encore derrière : l'endormir la tuerait
+                let limite = if c.moteur.as_ref().is_some_and(|m| m.taches.is_empty()) { if ranger { VEILLE_RANGER_MS } else { VEILLE_APRES_MS } } else { 3 * 3600 * 1000 };
+                if c.moteur.is_some() && !c.occupe && !(visible && c.id == active) && t.saturating_sub(c.activite) > limite {
+                    tuer_moteur(c);
+                    noter(format!("moteur en veille (inactif, fenêtre {})", c.id));
+                }
             }
         });
     }
 }
 
-/// la barre s'ouvre : Claude Code se relance pendant que tu écris (prêt quand tu valides)
-pub fn reveiller() {
-    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
-    if !crate::installation::CONNECTE.load(Ordering::SeqCst) {
-        return;
+/// Une conversation seule s'arrête au bout de 30 min ; quand plusieurs fenêtres sont ouvertes, chacune garde la sienne.
+fn oublier_si_vieille(e: &mut Etat, conv: u64) -> bool {
+    let expire = (conf_num("nouvelleConversationApresMin", 30.0) * 60000.0) as u64;
+    let seule = e.convs.len() < 2;
+    let c = e.c(conv);
+    let derriere = c.moteur.as_ref().is_some_and(|m| !m.taches.is_empty());
+    if !seule || c.occupe || derriere || c.session_id.is_none() || maintenant_ms().saturating_sub(c.session_derniere) <= expire {
+        return false;
     }
-    std::thread::spawn(|| {
-        let mut e = ETAT.lock().unwrap();
-        if e.moteur.is_none() && !e.quitter && !e.occupe {
-            // conversation expirée : on repart sur une neuve, comme le fera la demande
-            let expire = (conf_num("nouvelleConversationApresMin", 30.0) * 60000.0) as u64;
-            if maintenant_ms().saturating_sub(e.session_derniere) > expire {
-                e.session_id = None;
-                e.session_conv = None;
-            }
-            let s = e.session_id.clone();
-            lancer_moteur(&mut e, s);
-            noter("moteur réveillé");
-        }
-    });
+    let avant = c.session_id.take();
+    c.session_conv = None;
+    let modele = avant.and_then(|s| e.conv_etat.get(&s).and_then(|x| x.modele.clone()));
+    e.c(conv).modele_avant = modele;
+    true
 }
 
-/// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile }.
+/// la barre s'ouvre : Claude Code se relance pendant que tu écris (prêt quand tu valides)
+pub fn reveiller() {
+    std::thread::spawn(|| {
+        let a = ETAT.lock().unwrap().active;
+        activer(a);
+    });
+}
+/// la fenêtre où l'on écrit change
+pub fn activer(conv: u64) {
+    let mut e = ETAT.lock().unwrap();
+    e.active = conv;
+    ACTIVE.store(conv, Ordering::SeqCst);
+    e.c(conv).activite = maintenant_ms();
+    if !crate::installation::CONNECTE.load(Ordering::SeqCst) || e.quitter {
+        return;
+    }
+    if e.c(conv).moteur.is_none() && !e.c(conv).occupe {
+        oublier_si_vieille(&mut e, conv);
+        let s = e.c(conv).session_id.clone();
+        if lancer_moteur(&mut e, conv, s) {
+            noter(format!("moteur réveillé (fenêtre {})", conv));
+        }
+    }
+}
+/// fenêtre fermée : son Claude s'arrête, la conversation reste dans la liste
+pub fn fermer(conv: u64) {
+    let mut e = ETAT.lock().unwrap();
+    crate::fenetres::repos(conv);
+    tuer_moteur(e.c(conv));
+    e.convs.retain(|c| c.id != conv);
+    if e.active == conv {
+        e.active = e.convs.last().map(|c| c.id).unwrap_or(1);
+        ACTIVE.store(e.active, Ordering::SeqCst);
+    }
+}
+
+/// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile, conv }.
 pub fn demander(entree: Value) {
+    let conv = {
+        let e = ETAT.lock().unwrap();
+        entree["conv"].as_u64().unwrap_or(if entree["mobile"] == true { e.du_telephone() } else { e.active })
+    };
     if !crate::installation::CONNECTE.load(Ordering::SeqCst) {
-        envoyer(json!({ "k": "erreur", "t": "Connecte d'abord ton compte Claude (bouton Se connecter)." }));
+        dire(conv, json!({ "k": "erreur", "t": "Connecte d'abord ton compte Claude (bouton Se connecter)." }));
         crate::installation::rappeler();
         return;
     }
@@ -555,44 +953,42 @@ pub fn demander(entree: Value) {
     if texte.trim().is_empty() {
         return;
     }
-    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
-    e.echecs_rapides = 0;
+    let c = e.c(conv);
+    c.activite = maintenant_ms();
+    c.echecs_rapides = 0;
+    c.relances = 0;
     // Claude travaille déjà : le message s'ajoute à la file au lieu de tout couper
-    if e.occupe {
-        if let Some(m) = e.moteur.as_mut() {
+    if c.occupe {
+        if let Some(m) = c.moteur.as_mut() {
             if m.en_cours && !m.mort {
                 m.envoyes += 1;
                 noter(format!("ajout en cours de travail : {}", question.chars().take(80).collect::<String>()));
-                ecrire(m, json!({ "type": "user", "message": { "role": "user", "content": texte } }));
-                envoyer(json!({ "k": "file", "t": question }));
+                dire_a_claude(m, texte);
+                // il attend la fin d'une commande : elle continue derrière, et il te répond tout de suite
+                liberer(m);
+                dire(conv, json!({ "k": "file", "t": question }));
                 return;
             }
         }
-        arreter(e);
+        arreter(e, conv);
     }
     let maintenant = maintenant_ms();
-    let expire = (conf_num("nouvelleConversationApresMin", 30.0) * 60000.0) as u64;
-    if maintenant.saturating_sub(e.session_derniere) > expire {
-        e.session_id = None;
-        e.session_conv = None;
-    }
-    e.session_derniere = maintenant;
-    let ok = e.moteur.as_ref().map(|m| m.session == e.session_id && !m.mort).unwrap_or(false);
-    if !ok {
-        tuer_moteur(e);
-        let s = e.session_id.clone();
-        lancer_moteur(e, s);
-    }
-    let Some(m) = e.moteur.as_mut() else {
-        envoyer(json!({ "k": "erreur", "t": "Claude Code n'a pas pu démarrer." }));
+    oublier_si_vieille(e, conv);
+    e.c(conv).session_derniere = maintenant;
+    prechauffer(e, conv);
+    let i = e.convs.iter().position(|c| c.id == conv).unwrap();
+    let c = &mut e.convs[i];
+    let Some(m) = c.moteur.as_mut() else {
+        dire(conv, json!({ "k": "erreur", "t": "Claude Code n'a pas pu démarrer." }));
         return;
     };
-    let modele = choisir_modele(&question, m.conv.modele.as_deref(), !fichiers.is_empty());
+    let avant = c.modele_avant.take().filter(|_| m.conv.modele.is_none() && demande_suite(&question));
+    let modele = choisir_modele(&question, m.conv.modele.as_deref().or(avant.as_deref()), !fichiers.is_empty());
     m.conv.modele = Some(modele.into());
     if modele == "opus" && !m.conv.econome {
-        let r = regles_econome();
+        let r = if econome_actif().is_some() { String::new() } else { regles_econome() };
         if !r.is_empty() {
             texte = format!("{}\n\n{}", r, texte);
         }
@@ -601,38 +997,57 @@ pub fn demander(entree: Value) {
     if let Some(s) = m.session.clone() {
         e.conv_etat.insert(s, m.conv.clone());
     }
-    if m.modele != modele {
-        m.modele = modele.into();
-        ecrire(m, json!({ "type": "control_request", "request_id": format!("m{}", maintenant), "request": { "subtype": "set_model", "model": modele } }));
-    }
+    regler_modele(m, modele);
     noter(format!("demande ({}) : {}", modele, question.chars().take(80).collect::<String>()));
+    let range = m.compacte;
     m.en_cours = true;
     m.envoyes = 1;
     m.consommes = 0;
-    ecrire(m, json!({ "type": "user", "message": { "role": "user", "content": texte } }));
-    e.occupe = true;
-    e.fin_recue = false;
-    e.balises = Balises::default();
-    let nouvelle = e.session_id.is_none();
-    if d["mobile"].as_bool().unwrap_or(false) {
-        envoyer(json!({ "k": "debut", "nouvelle": nouvelle, "modele": modele, "mobile": true, "q": question }));
-    } else {
-        envoyer(json!({ "k": "debut", "nouvelle": nouvelle, "modele": modele }));
+    m.dernier = maintenant;
+    m.outils.clear();
+    m.a_dire.clear();
+    dire_a_claude(m, texte);
+    c.occupe = true;
+    c.fin_recue = false;
+    c.balises = Balises::default();
+    c.ecrit.clear();
+    let nouvelle = c.session_id.is_none();
+    let mobile = d["mobile"].as_bool().unwrap_or(false);
+    // le téléphone n'affiche qu'une conversation : il passe à celle-ci, sauf si la sienne est encore au travail
+    let tel = TEL.load(Ordering::SeqCst);
+    let mut suit = false;
+    if tel != conv && (mobile || !e.convs.iter().any(|c| c.id == tel && c.occupe)) {
+        TEL.store(conv, Ordering::SeqCst);
+        suit = true;
+    }
+    let mut m = json!({ "k": "debut", "nouvelle": nouvelle, "modele": modele, "telephone": suit });
+    if mobile {
+        m["mobile"] = json!(true);
+        m["q"] = json!(question);
+    }
+    dire(conv, m);
+    if range {
+        dire(conv, json!({ "k": "statut", "t": "Je finis de ranger ma mémoire et je te réponds" }));
     }
 }
 
-fn fin_tour(e: &mut Etat, code: i32) {
+fn fin_tour(e: &mut Conv, code: i32) {
+    let conv = e.id;
     let Some(m) = e.moteur.as_mut() else { return };
     if !m.en_cours {
         return;
     }
     m.attente += 1;
     m.en_cours = false;
+    m.tours += 1;
+    m.outils.clear();
+    m.compacte = false;
+    m.taches.retain(|t| t.fond);
     e.occupe = false;
-    e.balises.vider().into_iter().for_each(envoyer);
-    ACTIVITE.store(maintenant_ms(), Ordering::SeqCst);
+    e.balises.vider().into_iter().for_each(|v| dire(conv, v));
+    e.activite = maintenant_ms();
     noter(format!("claude fini code={} session={:?}", code, e.session_id));
-    envoyer(json!({ "k": "fin" }));
+    dire(conv, json!({ "k": "fin" }));
     e.fin_recue = false;
     // la barre a été fermée pendant le travail : petite notification
     if !VISIBLE.load(Ordering::SeqCst) {
@@ -646,9 +1061,9 @@ fn fin_tour(e: &mut Etat, code: i32) {
     e.derniere_reponse.clear();
 }
 
-fn traiter(e: &mut Etat, j: &Value) {
+fn traiter(e: &mut Etat, conv: u64, j: &Value) {
     if let Some(s) = j["session_id"].as_str() {
-        e.session_id = Some(s.to_string());
+        e.c(conv).session_id = Some(s.to_string());
     }
     let sous = !j["parent_tool_use_id"].is_null();
     let t = j["type"].as_str().unwrap_or("");
@@ -657,24 +1072,41 @@ fn traiter(e: &mut Etat, j: &Value) {
         if ev["type"] == "content_block_delta" {
             if ev["delta"]["type"] == "text_delta" {
                 if sous {
-                    envoyer(json!({ "k": "pensee", "t": ev["delta"]["text"] }));
+                    dire(conv, json!({ "k": "pensee", "t": ev["delta"]["text"] }));
                 } else {
-                    e.balises.passer(ev["delta"]["text"].as_str().unwrap_or("")).into_iter().for_each(envoyer);
+                    e.c(conv).balises.passer(ev["delta"]["text"].as_str().unwrap_or("")).into_iter().for_each(|v| dire(conv, v));
                 }
             } else if ev["delta"]["type"] == "thinking_delta" {
-                envoyer(json!({ "k": "pensee", "t": ev["delta"]["thinking"] }));
+                if ev["delta"]["thinking"].as_str().is_some_and(|t| !t.is_empty()) {
+                    dire(conv, json!({ "k": "pensee", "t": ev["delta"]["thinking"] }));
+                }
+            } else if ev["delta"]["type"] == "input_json_delta" && !sous && !e.c(conv).ecrit.is_empty() {
+                // la commande ou le code, pendant qu'il s'écrit
+                let id = e.c(conv).ecrit.clone();
+                dire(conv, json!({ "k": "outil-texte", "id": id, "t": ev["delta"]["partial_json"] }));
             }
         } else if ev["type"] == "content_block_start" {
             if !sous {
-                e.balises.vider().into_iter().for_each(envoyer);
-                if ev["content_block"]["type"] == "text" {
-                    envoyer(json!({ "k": "bloc" }));
+                let c = e.c(conv);
+                c.balises.vider().into_iter().for_each(|v| dire(conv, v));
+                c.ecrit.clear();
+                match ev["content_block"]["type"].as_str().unwrap_or("") {
+                    "text" => dire(conv, json!({ "k": "bloc" })),
+                    "thinking" => dire(conv, json!({ "k": "reflechit" })),
+                    "tool_use" => {
+                        let nom = ev["content_block"]["name"].as_str().unwrap_or("");
+                        if !nom.starts_with("mcp__pilote__") {
+                            c.ecrit = ev["content_block"]["id"].as_str().unwrap_or("").to_string();
+                            dire(conv, json!({ "k": "outil-debut", "id": c.ecrit, "nom": nom }));
+                        }
+                    }
+                    _ => {}
                 }
             }
             // il va se servir de l'écran : la barre s'efface dès maintenant, avant sa première capture
             let nom = ev["content_block"]["name"].as_str().unwrap_or("");
             if nom.starts_with("mcp__pilote__") {
-                crate::fenetres::pilotage();
+                crate::fenetres::pilotage(conv);
             }
         }
         return;
@@ -685,24 +1117,24 @@ fn traiter(e: &mut Etat, j: &Value) {
             let entree = if b["input"].is_object() { b["input"].clone() } else { json!({}) };
             if b["type"] == "tool_use" {
                 if nom.starts_with("mcp__pilote__") || entree["subagent_type"].as_str().unwrap_or("").starts_with("pilote") {
-                    crate::fenetres::pilotage();
+                    crate::fenetres::pilotage(conv);
                 }
-                if nom == "mcp__pilote__faire" {
-                    crate::mini::suivre(b["id"].as_str().unwrap_or(""));
+                if nom.starts_with("mcp__pilote__") && !sous {
+                    crate::mini::suivre(conv, b["id"].as_str().unwrap_or(""), matches!(nom, "mcp__pilote__faire" | "mcp__pilote__enchainer"));
                 }
                 if matches!(nom, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
                     if let Some(f) = entree["file_path"].as_str() {
                         let c = resoudre(f);
-                        envoyer(json!({ "k": "fichier", "chemin": c.to_string_lossy(), "cree": nom == "Write" && !c.exists() }));
+                        dire(conv, json!({ "k": "fichier", "chemin": c.to_string_lossy(), "cree": nom == "Write" && !c.exists() }));
                     }
                 }
-                envoyer(json!({ "k": "outil", "t": format!("{}{}", if sous { "↳ " } else { "" }, libelle(nom, &entree)), "dire": phrase_orale(nom, &entree) }));
+                dire(conv, json!({ "k": "outil", "t": format!("{}{}", if sous { "↳ " } else { "" }, libelle(nom, &entree)), "dire": phrase_orale(nom, &entree), "id": b["id"], "nom": nom, "entree": tailler(&entree), "sous": sous }));
             }
             // un sous-agent n'envoie pas toujours de flux partiel : son texte complet va au raisonnement
             if sous && b["type"] == "text" {
                 if let Some(tx) = b["text"].as_str() {
                     if !tx.is_empty() {
-                        envoyer(json!({ "k": "pensee", "t": format!("\n{}\n", tx) }));
+                        dire(conv, json!({ "k": "pensee", "t": format!("\n{}\n", tx) }));
                     }
                 }
             }
@@ -710,53 +1142,86 @@ fn traiter(e: &mut Etat, j: &Value) {
         return;
     }
     if t == "user" {
-        images(e, j, sous);
+        resultats(e, conv, j, sous);
         return;
     }
     if t == "system" && j["subtype"] == "ui_status" {
         if let Some(tx) = j["text"].as_str() {
-            envoyer(json!({ "k": "statut", "t": tx }));
+            dire(conv, json!({ "k": "statut", "t": tx }));
             return;
         }
     }
     if t == "result" {
         if let Some(r) = j["result"].as_str() {
-            e.derniere_reponse = r.to_string();
+            e.c(conv).derniere_reponse = r.to_string();
         }
     }
     if t == "result" || !j["total_cost_usd"].is_null() {
-        e.fin_recue = true;
-        if j["is_error"].as_bool().unwrap_or(false) {
-            envoyer(json!({ "k": "erreur", "t": j["result"].as_str().unwrap_or("erreur") }));
+        let c = e.c(conv);
+        c.fin_recue = true;
+        let coupe = c.moteur.as_mut().is_some_and(|m| std::mem::take(&mut m.coupe));
+        if j["is_error"].as_bool().unwrap_or(false) && !coupe {
+            dire(conv, json!({ "k": "erreur", "t": j["result"].as_str().unwrap_or("erreur") }));
         }
     }
 }
 
-// ───────── captures : chaque image que Claude regarde s'affiche dans la barre ─────────
-fn images(e: &mut Etat, j: &Value, sous: bool) {
+// ───────── ce que rendent les outils : la sortie des commandes, et chaque image que Claude regarde ─────────
+/// un texte très long garde son début et sa fin
+fn couper(t: &str, debut: usize, fin: usize) -> String {
+    let n = t.chars().count();
+    if n <= debut + fin {
+        return t.to_string();
+    }
+    format!("{}\n…\n{}", t.chars().take(debut).collect::<String>(), t.chars().skip(n - fin).collect::<String>())
+}
+/// ce que Claude demande à un outil, sans les textes démesurés
+fn tailler(v: &Value) -> Value {
+    match v {
+        Value::String(t) => json!(couper(t, 30_000, 2_000)),
+        Value::Array(l) => l.iter().take(40).map(tailler).collect(),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), tailler(v))).collect()),
+        v => v.clone(),
+    }
+}
+fn sortie(b: &Value, j: &Value) -> Value {
+    let t = match &b["content"] {
+        Value::String(t) => t.clone(),
+        Value::Array(l) => l.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    let mut m = json!({ "k": "sortie", "id": b["tool_use_id"], "t": couper(&t, 6_000, 6_000), "erreur": b["is_error"].as_bool().unwrap_or(false) });
+    // les lignes changées dans un fichier, avec leurs voisines
+    if let Some(p) = j["tool_use_result"]["structuredPatch"].as_array().filter(|p| !p.is_empty()) {
+        m["patch"] = p.iter().take(12).map(|h| json!({ "n": h["newStart"], "l": h["lines"].as_array().map(|l| l.iter().take(160).cloned().collect::<Vec<_>>()) })).collect();
+    }
+    m
+}
+fn resultats(e: &mut Etat, conv: u64, j: &Value, sous: bool) {
     for b in j["message"]["content"].as_array().cloned().unwrap_or_default() {
         if b["type"] != "tool_result" {
             continue;
         }
         if let Some(id) = b["tool_use_id"].as_str().filter(|i| !i.is_empty()) {
-            crate::mini::finir(id);
+            crate::mini::finir(conv, id);
+            dire(conv, sortie(&b, j));
         }
         for c in b["content"].as_array().cloned().unwrap_or_default() {
             if c["type"] == "image" {
                 if let Some(d) = c["source"]["data"].as_str() {
-                    capture(e, d, sous);
+                    capture(e, conv, d, sous, &b["tool_use_id"]);
                 }
             }
         }
     }
 }
-fn capture(e: &mut Etat, b64: &str, sous: bool) {
+fn capture(e: &mut Etat, conv: u64, b64: &str, sous: bool, outil: &Value) {
     // un agent (pilote) prend beaucoup de captures : une toutes les 8 s suffit pour suivre
-    if sous && maintenant_ms().saturating_sub(e.derniere_sous) < 8000 {
+    if sous && maintenant_ms().saturating_sub(e.c(conv).derniere_sous) < 8000 {
         return;
     }
     if sous {
-        e.derniere_sous = maintenant_ms();
+        e.c(conv).derniere_sous = maintenant_ms();
     }
     let Ok(octets) = base64::engine::general_purpose::STANDARD.decode(b64) else { return };
     let Ok(img) = image::load_from_memory(&octets) else { return };
@@ -766,11 +1231,11 @@ fn capture(e: &mut Etat, b64: &str, sous: bool) {
     if std::fs::write(&f, jpeg(&img, 90)).is_err() {
         return;
     }
-    envoyer(json!({ "k": "image", "src": vignette(&img), "fichier": f.to_string_lossy() }));
+    dire(conv, json!({ "k": "image", "src": vignette(&img), "fichier": f.to_string_lossy(), "id": outil }));
 }
 pub fn nettoyer_captures() {
-    if let Ok(l) = std::fs::read_dir(captures_dossier()) {
-        for f in l.flatten() {
+    for d in [captures_dossier(), travaux_dossier()] {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
             if let Ok(t) = f.metadata().and_then(|m| m.modified()) {
                 if t.elapsed().map(|d| d.as_secs() > 60 * 86400).unwrap_or(false) {
                     let _ = std::fs::remove_file(f.path());
@@ -848,33 +1313,57 @@ fn phrase_orale(nom: &str, i: &Value) -> &'static str {
     }
 }
 
+/// Échap pendant que Claude se sert du PC : tout ce qui touche à la souris s'arrête, le reste continue
+pub fn echap(convs: Vec<u64>) {
+    let mut e = ETAT.lock().unwrap();
+    for conv in convs {
+        if e.existe(conv) && e.c(conv).occupe {
+            noter(format!("Échap : fenêtre {} arrêtée", conv));
+            arreter(&mut e, conv);
+            dire(conv, json!({ "k": "fin", "arrete": true, "echap": true }));
+        }
+    }
+}
 /// arrêter la réponse en cours : le moteur est remplacé par un neuf sur la même conversation (rien n'est perdu)
-pub fn arreter(e: &mut Etat) {
-    if !e.occupe {
+fn arreter(e: &mut Etat, conv: u64) {
+    if !e.c(conv).occupe {
         return;
     }
-    e.occupe = false;
-    crate::fenetres::repos();
-    tuer_moteur(e);
-    let s = e.session_id.clone();
-    lancer_moteur(e, s);
+    let c = e.c(conv);
+    c.occupe = false;
+    crate::fenetres::repos(conv);
+    tuer_moteur(c);
+    let s = c.session_id.clone();
+    lancer_moteur(e, conv, s);
 }
-pub fn arreter_tout() {
+/// None : la conversation du téléphone
+pub fn arreter_conv(conv: Option<u64>) {
     let mut e = ETAT.lock().unwrap();
-    arreter(&mut e);
-    envoyer(json!({ "k": "fin", "arrete": true }));
+    let conv = conv.unwrap_or(e.du_telephone());
+    let c = e.c(conv);
+    if !c.occupe && c.moteur.as_ref().is_some_and(|m| !m.taches.is_empty()) {
+        // il ne répond plus, mais une commande tourne encore derrière : c'est elle qu'on arrête
+        tuer_moteur(c);
+        let s = c.session_id.clone();
+        lancer_moteur(&mut e, conv, s);
+        dire(conv, json!({ "k": "derriere", "l": [] }));
+    }
+    arreter(&mut e, conv);
+    dire(conv, json!({ "k": "fin", "arrete": true }));
 }
-pub fn nouvelle() {
+pub fn nouvelle(conv: Option<u64>) {
     let mut e = ETAT.lock().unwrap();
-    arreter(&mut e);
-    e.session_id = None;
-    e.session_conv = None;
-    prechauffer(&mut e);
+    let conv = conv.unwrap_or(e.du_telephone());
+    arreter(&mut e, conv);
+    let c = e.c(conv);
+    c.session_id = None;
+    c.session_conv = None;
+    prechauffer(&mut e, conv);
 }
 pub fn quitter() {
     let mut e = ETAT.lock().unwrap();
     e.quitter = true;
-    tuer_moteur(&mut e);
+    e.convs.iter_mut().for_each(tuer_moteur);
 }
 
 /// conversation expirée pendant que la barre dort : on prépare déjà un moteur neuf
@@ -882,12 +1371,10 @@ pub fn veille_conversation() {
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(60));
         let mut e = ETAT.lock().unwrap();
-        let expire = (conf_num("nouvelleConversationApresMin", 30.0) * 60000.0) as u64;
-        if !e.occupe && e.session_id.is_some() && maintenant_ms().saturating_sub(e.session_derniere) > expire {
-            e.session_id = None;
-            e.session_conv = None;
-            tuer_moteur(&mut e);
-            lancer_moteur(&mut e, None);
+        let a = e.active;
+        if oublier_si_vieille(&mut e, a) {
+            tuer_moteur(e.c(a));
+            lancer_moteur(&mut e, a, None);
         }
     });
 }
@@ -913,16 +1400,20 @@ pub fn memoriser(x: Value) {
     let Some(q) = x["q"].as_str().filter(|q| !q.is_empty()) else { return };
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
-    let Some(sid) = e.session_id.clone() else { return };
+    let conv = x["conv"].as_u64().unwrap_or(e.active);
+    let Some(sid) = e.c(conv).session_id.clone() else { return };
+    let cle = e.c(conv).session_conv.get_or_insert(sid.clone()).clone();
     let convs = e.histo["conversations"].as_array_mut().unwrap();
-    let pos = e.session_conv.as_ref().and_then(|c| convs.iter().position(|x| x["cle"].as_str() == Some(c)));
+    let pos = convs.iter().position(|x| x["cle"].as_str() == Some(&cle));
     let mut c = match pos {
         Some(i) => convs.remove(i),
-        None => {
-            e.session_conv = Some(sid.clone());
-            json!({ "cle": sid, "titre": q.chars().take(90).collect::<String>(), "cree": maintenant_ms(), "echanges": [] })
-        }
+        None => json!({ "cle": cle, "titre": q.chars().take(90).collect::<String>(), "cree": maintenant_ms(), "echanges": [] }),
     };
+    let quand = maintenant_ms();
+    if let Some(l) = x["travaux"].as_array().filter(|l| !l.is_empty()) {
+        let _ = std::fs::create_dir_all(travaux_dossier());
+        let _ = std::fs::write(travaux_dossier().join(format!("{}.json", quand)), json!(l).to_string());
+    }
     c["reprise"] = json!(sid);
     c["maj"] = json!(maintenant_ms());
     let fichiers: Vec<Value> = x["fichiers"]
@@ -937,7 +1428,7 @@ pub fn memoriser(x: Value) {
     let captures: Vec<Value> = x["captures"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f.is_string()).take(30).collect();
     let r: String = x["r"].as_str().unwrap_or("").chars().take(20000).collect();
     let ech = c["echanges"].as_array_mut().unwrap();
-    let mut n = json!({ "q": q, "r": r, "fichiers": fichiers, "captures": captures, "t": maintenant_ms() });
+    let mut n = json!({ "q": q, "r": r, "fichiers": fichiers, "captures": captures, "t": quand });
     // ce qui permet de revoir le travail tel qu'il s'est passé : étapes, plan, réponse finale, question en suspens
     for k in ["etapes", "plan"] {
         if let Some(l) = x[k].as_array().filter(|l| !l.is_empty()) {
@@ -948,6 +1439,10 @@ pub fn memoriser(x: Value) {
         if !x[k].is_null() {
             n[k] = x[k].clone();
         }
+    }
+    // Claude a repris de lui-même (une commande de derrière a fini) : c'est la suite du même échange
+    if x["remplace"] == true && ech.last().is_some_and(|d| d["q"] == q) {
+        ech.pop();
     }
     ech.push(n);
     if ech.len() > 60 {
@@ -980,49 +1475,61 @@ pub fn historique() -> Value {
             let der = ech.last().cloned().unwrap_or(Value::Null);
             let fin: String = der["fin"].as_str().unwrap_or("").replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
             let titre = c["titre"].as_str().unwrap_or("").split("\n+ ").next().unwrap_or("");
-            json!({ "cle": c["cle"], "titre": titre, "maj": c["maj"], "n": ech.len(), "texte": texte, "fin": fin, "attend": der["attend"].as_bool().unwrap_or(false) })
+            let fenetre = e.convs.iter().find(|f| f.session_conv.is_some() && f.session_conv.as_deref() == c["cle"].as_str()).map(|f| f.id);
+            json!({ "cle": c["cle"], "titre": titre, "maj": c["maj"], "n": ech.len(), "texte": texte, "fin": fin, "attend": der["attend"].as_bool().unwrap_or(false), "fenetre": fenetre })
         })
         .collect();
-    json!({ "conversations": convs, "demandes": e.histo["demandes"], "active": e.session_conv })
+    json!({ "conversations": convs, "demandes": e.histo["demandes"] })
 }
 pub fn historique_court() -> Value {
     let e = ETAT.lock().unwrap();
+    let t = e.du_telephone();
+    let la = e.convs.iter().find(|c| c.id == t).and_then(|c| c.session_conv.clone());
     let convs: Vec<Value> = e.histo["conversations"]
         .as_array()
         .unwrap()
         .iter()
         .take(80)
-        .map(|c| json!({ "cle": c["cle"], "titre": c["titre"], "maj": c["maj"], "n": c["echanges"].as_array().map(|a| a.len()).unwrap_or(0), "active": e.session_conv.as_deref() == c["cle"].as_str() }))
+        .map(|c| json!({ "cle": c["cle"], "titre": c["titre"], "maj": c["maj"], "n": c["echanges"].as_array().map(|a| a.len()).unwrap_or(0), "active": la.as_deref() == c["cle"].as_str() }))
         .collect();
     json!(convs)
 }
-pub fn reprendre_conversation(cle: &str, max_captures: usize) -> Value {
+/// conv None : dans la fenêtre du téléphone
+pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize) -> Value {
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
     let Some(c) = e.histo["conversations"].as_array().unwrap().iter().find(|x| x["cle"].as_str() == Some(cle)).cloned() else { return Value::Null };
-    arreter(e);
-    e.session_conv = Some(cle.to_string());
-    e.session_id = Some(c["reprise"].as_str().or(c["cle"].as_str()).unwrap_or(cle).to_string());
-    e.session_derniere = maintenant_ms();
-    prechauffer(e);
+    let telephone = conv.is_none();
+    let conv = conv.unwrap_or(e.du_telephone());
+    arreter(e, conv);
+    let f = e.c(conv);
+    f.session_conv = Some(cle.to_string());
+    f.session_id = Some(c["reprise"].as_str().or(c["cle"].as_str()).unwrap_or(cle).to_string());
+    f.session_derniere = maintenant_ms();
+    prechauffer(e, conv);
     drop(g);
-    let echanges: Vec<Value> = c["echanges"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let echanges = c["echanges"].as_array().cloned().unwrap_or_default();
+    let n = echanges.len();
+    let echanges: Vec<Value> = echanges
         .iter()
-        .map(|x| {
+        .enumerate()
+        .map(|(i, x)| {
             let caps: Vec<String> = x["captures"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| PathBuf::from(f).exists()).collect();
             let debut = caps.len().saturating_sub(max_captures);
             let vignettes: Vec<Value> = caps[debut..].iter().filter_map(|f| image::open(f).ok().map(|img| json!({ "src": vignette(&img), "fichier": f }))).collect();
-            json!({ "q": x["q"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes })
+            let mut m = json!({ "q": x["q"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
+            if !telephone && i + 12 >= n {
+                let t = std::fs::read_to_string(travaux_dossier().join(format!("{}.json", x["t"].as_u64().unwrap_or(0)))).unwrap_or_default();
+                m["travaux"] = serde_json::from_str(&t).unwrap_or(json!([]));
+            }
+            m
         })
         .collect();
     json!({ "titre": c["titre"], "echanges": echanges })
 }
 pub fn etat_libre() -> (bool, u64) {
     let e = ETAT.lock().unwrap();
-    (e.occupe, e.session_derniere)
+    (e.convs.iter().any(|c| c.occupe || c.moteur.as_ref().is_some_and(|m| !m.taches.is_empty())), e.convs.iter().map(|c| c.session_derniere).max().unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -1052,5 +1559,22 @@ mod tests_modele {
         assert_eq!(choisir_modele("fais un montage de mes photos", None, false), "opus");
         assert_eq!(choisir_modele("ouvre le bloc-notes", None, false), "sonnet");
         assert_eq!(choisir_modele("quelle heure est-il", None, false), "haiku");
+    }
+}
+#[cfg(test)]
+mod tests_econome {
+    use super::{demande_suite, echo_de};
+    use serde_json::json;
+    #[test]
+    fn suite_et_echo() {
+        for q in ["continue", "ok continue", "reprends là où tu en étais", "on en était où ?", "la suite"] {
+            assert!(demande_suite(q), "{}", q);
+        }
+        for q in ["combien font 12 fois 7", "ouvre YouTube", "finistère c'est où", "mets la suite de la vidéo"] {
+            assert!(!demande_suite(q), "{}", q);
+        }
+        assert!(echo_de(&json!("salut\n\nça va"), "salut ça va"));
+        assert!(echo_de(&json!([{ "type": "text", "text": "règles" }, { "type": "text", "text": "ma demande" }]), "ma demande"));
+        assert!(!echo_de(&json!("Contrôle du plugin econome"), "ma demande"));
     }
 }

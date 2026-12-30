@@ -25,10 +25,30 @@ struct Mode {
     voulu: bool,   // plein écran choisi par l'utilisateur
     plein: bool,   // ce qui est affiché
     discret: bool, // barre à 20 %, traversée par les clics
-    pilote: bool,  // ce tour se sert du PC
 }
 static M: LazyLock<Mutex<Mode>> = LazyLock::new(|| Mutex::new(Mode::default()));
-pub static OCCUPE: AtomicBool = AtomicBool::new(false);
+/// Les conversations dont Claude répond, et parmi elles celles qui se servent du PC (souris, clavier, écran).
+#[derive(Default)]
+struct Travail {
+    occupes: Vec<u64>,
+    pilotes: Vec<u64>,
+}
+static T: LazyLock<Mutex<Travail>> = LazyLock::new(|| Mutex::new(Travail::default()));
+/// quelqu'un travaille
+pub fn au_travail() -> bool {
+    !T.lock().unwrap().occupes.is_empty()
+}
+pub fn occupee(conv: u64) -> bool {
+    T.lock().unwrap().occupes.contains(&conv)
+}
+fn pilote() -> bool {
+    !T.lock().unwrap().pilotes.is_empty()
+}
+fn retirer(conv: u64) {
+    let mut t = T.lock().unwrap();
+    t.occupes.retain(|c| *c != conv);
+    t.pilotes.retain(|c| *c != conv);
+}
 /// la page écoute au micro : elle ne s'en va pas toute seule
 pub static ECOUTE: AtomicBool = AtomicBool::new(false);
 static DEPART: AtomicU64 = AtomicU64::new(0);
@@ -187,7 +207,7 @@ fn suivre_clarte(voir: bool) {
 fn annoncer(fond: Option<String>) {
     let m = *M.lock().unwrap();
     let taches = (*ECRAN.lock().unwrap()).map(|e| ((e.y + e.h - e.travail.1 - e.travail.3).max(0) as f64 / e.echelle).round()).unwrap_or(0.0);
-    emettre("mode", json!({ "plein": m.plein, "discret": m.discret, "pilote": m.pilote, "fond": fond, "taches": taches }));
+    emettre("mode", json!({ "plein": m.plein, "discret": m.discret, "pilote": pilote(), "fond": fond, "taches": taches }));
 }
 
 // ───────── barre des tâches de Windows à 20 % ─────────
@@ -284,7 +304,7 @@ pub fn preparer(w: &WebviewWindow) {
     let change = {
         let mut m = M.lock().unwrap();
         // pendant qu'il se sert du PC, le plein écran lui cacherait tout : on ouvre en petit
-        let plein = m.voulu && !(m.pilote && OCCUPE.load(SeqCst));
+        let plein = m.voulu && !pilote();
         let change = plein != m.plein;
         m.plein = plein;
         m.discret = false;
@@ -398,7 +418,7 @@ pub fn revenir() -> bool {
         return false;
     }
     FEN.lock().unwrap().a_eu_focus = false;
-    let plein = m.voulu && !(m.pilote && OCCUPE.load(SeqCst));
+    let plein = m.voulu && !pilote();
     if m.discret || m.plein != plein {
         passer(plein, false, true);
     } else {
@@ -409,35 +429,72 @@ pub fn revenir() -> bool {
 
 // ───────── ce que fait Claude ─────────
 /// Claude va se servir de la souris, du clavier ou regarder l'écran.
-pub fn pilotage() {
-    M.lock().unwrap().pilote = true;
-    discret();
+pub fn pilotage(conv: u64) {
+    {
+        let mut t = T.lock().unwrap();
+        if !t.pilotes.contains(&conv) {
+            t.pilotes.push(conv);
+        }
+    }
+    guetter_echap();
+    // à part : le verrou du moteur est pris, et la fenêtre a besoin du fil principal
+    std::thread::spawn(|| {
+        if pilote() {
+            discret();
+        }
+    });
 }
-/// travail coupé sans annonce (nouvelle conversation, autre conversation ouverte)
-pub fn repos() {
-    OCCUPE.store(false, SeqCst);
-    M.lock().unwrap().pilote = false;
-    crate::mini::finir("");
-    crate::icone::etat(crate::icone::REPOS);
+/// Échap pendant que Claude se sert du PC : l'affichage de Mini (overlay.cs) écrit l'heure dans stop.txt.
+fn guetter_echap() {
+    static LANCE: AtomicBool = AtomicBool::new(false);
+    if LANCE.swap(true, SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let f = accueil().join(".claude").join("pilote").join("stop.txt");
+        let quand = || std::fs::metadata(&f).and_then(|m| m.modified()).ok();
+        let mut vu = quand();
+        loop {
+            let l = T.lock().unwrap().pilotes.clone();
+            std::thread::sleep(Duration::from_millis(if l.is_empty() { 300 } else { 60 }));
+            let q = quand();
+            if q != vu {
+                vu = q;
+                if !l.is_empty() {
+                    crate::moteur::echap(l);
+                }
+            }
+        }
+    });
 }
+/// travail coupé sans annonce (nouvelle conversation, autre conversation ouverte, fenêtre fermée)
+pub fn repos(conv: u64) {
+    retirer(conv);
+    crate::mini::finir(conv, "");
+    if !au_travail() {
+        crate::icone::etat(crate::icone::REPOS);
+    }
+}
+/// Appelé sous le verrou du moteur (moteur::ETAT) : ne jamais le reprendre ici.
 pub fn sur_claude(m: &Value) {
+    let conv = m["conv"].as_u64().unwrap_or(1);
     match m["k"].as_str().unwrap_or("") {
         "debut" => {
-            OCCUPE.store(true, SeqCst);
-            M.lock().unwrap().pilote = false;
+            // Claude qui reprend de lui-même ne retient pas la barre à l'écran ; une demande, si
+            if m["suite"] != true {
+                DEPART.fetch_add(1, SeqCst);
+            }
+            retirer(conv);
+            T.lock().unwrap().occupes.push(conv);
             crate::icone::etat(crate::icone::TRAVAIL);
         }
         "fin" => {
-            OCCUPE.store(false, SeqCst);
-            crate::mini::finir("");
-            let (discret, vue) = {
-                let mut m = M.lock().unwrap();
-                m.pilote = false;
-                (m.discret, VISIBLE.load(SeqCst))
-            };
-            crate::icone::etat(if vue { crate::icone::REPOS } else { crate::icone::FINI });
+            retirer(conv);
+            crate::mini::finir(conv, "");
+            let (discret, vue, encore) = (M.lock().unwrap().discret, VISIBLE.load(SeqCst), au_travail());
+            crate::icone::etat(if encore { crate::icone::TRAVAIL } else if vue { crate::icone::REPOS } else { crate::icone::FINI });
             // la réponse s'affiche en petit, sans prendre le focus : ce qu'il vient d'ouvrir reste visible derrière
-            if vue && discret {
+            if vue && discret && !pilote() && (!encore || conv == crate::moteur::ACTIVE.load(SeqCst)) {
                 FEN.lock().unwrap().a_eu_focus = false;
                 passer(false, false, false);
                 partir_bientot(14_000);
@@ -455,7 +512,7 @@ pub fn partir_bientot(ms: u64) {
         let mut t0 = maintenant_ms();
         loop {
             std::thread::sleep(Duration::from_millis(400));
-            if DEPART.load(SeqCst) != n || !VISIBLE.load(SeqCst) || OCCUPE.load(SeqCst) {
+            if DEPART.load(SeqCst) != n || !VISIBLE.load(SeqCst) {
                 return;
             }
             let Some(w) = fenetre() else { return };
@@ -466,7 +523,12 @@ pub fn partir_bientot(ms: u64) {
                 t0 = maintenant_ms();
             }
             if maintenant_ms().saturating_sub(t0) > ms {
-                let _ = app().run_on_main_thread(crate::cacher);
+                // une autre conversation travaille encore : la barre reste là, discrète
+                if au_travail() {
+                    discret();
+                } else {
+                    let _ = app().run_on_main_thread(crate::cacher);
+                }
                 return;
             }
         }

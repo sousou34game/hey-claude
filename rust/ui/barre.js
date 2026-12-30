@@ -1,8 +1,7 @@
 // La barre : saisie, envoi, pièces jointes, conversations, réglages, petit mode / plein écran.
 
 const saisie = $('#saisie'), envoyerBtn = $('#envoyer')
-let occupe = false, fichiers = [], fenetreActive = null, selection = null, tourMobile = false
-let ditJusqua = 0, texteDit = '', commente = false, derniereAnnonce = 0, minuteurParole = 0
+let fichiers = [], fenetreActive = null, selection = null            // occupe, texteDit… : dans chaque fenêtre (fenetres.js)
 const plein = () => corps.classList.contains('plein')
 
 // ───────────────── ce que Claude envoie ─────────────────
@@ -13,67 +12,129 @@ const ERREURS = [
 ]
 const erreurClaire = t => { const e = ERREURS.find(x => x[0].test(t)); return e ? [e[1], e[2], t] : ['Je me suis arrêté en route.', 'Touche « Réessayer » pour relancer ta demande.', t] }
 
+// chaque évènement dit sa conversation : il va dans sa fenêtre, même si tu écris dans une autre
 B.sur('claude', m => {
-  let t = courant()
+  const W = m.conv ? fenetreDe(m.conv) || (m.k === 'debut' && creerFenetre(m.conv)) : active
+  if (W) avec(W, () => recevoir(m))
+})
+const dans = f => { const W = F; return () => avec(W, f) }                // un minuteur se souvient de sa fenêtre
+const DERRIERE = /(?:running|moved|continues?)[^\n]{0,40}background|still running after \d+ ?m/i
+const chercherTravail = id => { for (let i = tours.length - 1; i >= 0 && id; i--) { const w = tours[i].travaux.find(x => x.id === id); if (w) return w } return null }
+// Claude passe à autre chose : ce qu'il pensait est dit
+const penser = (t, oui) => { const w = t.travaux[t.travaux.length - 1]; if (!oui) F.pense = 0; if (w && w.genre === 'pensee' && !w.fin && !oui) w.fin = Date.now(); return w && w.genre === 'pensee' && !w.fin ? w : null }
+
+function recevoir(m) {
+  // on vient d'arrêter : ce qui arrive encore de l'ancienne réponse ne compte plus
+  if (F.finsAttendues) { if (m.k === 'fin' && m.arrete) { F.finsAttendues--; return } if (m.k !== 'debut') return; F.finsAttendues = 0 }
+  let t = courant(); F.signe = Date.now()
   if (m.k === 'debut') {
     tourMobile = !!m.mobile
-    if (m.nouvelle && tours.length > (m.mobile ? 0 : 1)) { const g = m.mobile ? null : t; viderFil(); if (g) { g.el = null; tours = [g] } }
-    if (m.mobile) { VOIX.stop(); t = nouveauTour(m.q, { mobile: true }) } else if (!t || t.etat !== 'cours') t = nouveauTour(m.q || '')
-    t.debut = Date.now(); t.modele = m.modele
+    if (m.suite && t) {                                                   // une commande de derrière a fini : la même réponse continue
+      if (t.etat !== 'cours') { t.debut = Date.now() - t.duree * 1000; t.etat = 'cours'; t.erreur = null; t.suite = true; const s = seg(t); if (s) s.clos = true }
+    } else {
+      if (m.nouvelle && tours.length > (m.mobile ? 0 : 1)) { const g = m.mobile ? null : t; viderFil(); if (g) { g.el = null; tours = [g] } }
+      if (m.mobile) { if (F === active) VOIX.stop(); t = nouveauTour(m.q, { mobile: true }) } else if (!t || t.etat !== 'cours') t = nouveauTour(m.q || '')
+      t.debut = Date.now()
+    }
+    t.modele = m.modele; F.statut = ''; F.pense = 0
     ditJusqua = 0; texteDit = ''; commente = false; derniereAnnonce = 0
     mettreOccupe(true); tours.forEach(dessinerTour)
   }
   if (!t) return
-  const cours = t.etat === 'cours'
+  const cours = t.etat === 'cours', w = m.id ? chercherTravail(m.id) : null
+  if (/^(?:texte|outil|outil-debut|geste|image)$/.test(m.k)) F.statut = ''
   switch (m.k) {
     case 'texte': {
       if (!cours) break
+      penser(t)
       let s = seg(t); if (!s || s.actions.length || s.clos) s = ouvrirSeg(t)
       s.t += m.t; texteDit += m.t; parlerLaSuite(false); commente = true
-      clearTimeout(minuteurParole); minuteurParole = setTimeout(() => parlerLaSuite('pause'), 650); break
+      clearTimeout(minuteurParole); minuteurParole = setTimeout(dans(() => parlerLaSuite('pause')), 650); break
     }
     case 'bloc': { const s = cours && seg(t); if (s && s.t && !s.actions.length && !/\n\s*$/.test(s.t)) s.t += '\n\n'; if (texteDit && !/\n\s*$/.test(texteDit)) texteDit += '\n\n'; break }
-    case 'pensee': t.pensee += m.t; break
+    case 'reflechit': if (cours) F.pense = Date.now(); break
+    case 'pensee': {
+      t.pensee += m.t; if (!cours || !m.t.trim()) break
+      let p = penser(t, true); if (!p) { p = travail(t, 'pensee' + t.travaux.length, ''); p.genre = 'pensee'; p.pret = true; p.depuis = p.debut }
+      p.sortie += m.t; if (!t.travaux.some(x => x !== p && enRoute(x) && x.genre !== 'assistant')) montrer(p, t); break
+    }
+    // il commence à écrire sa commande ou son fichier : on le voit s'écrire
+    case 'outil-debut': if (cours && !MUETS.test(m.nom)) { penser(t); montrer(travail(t, m.id, m.nom), t) } break
+    case 'outil-texte': if (w && !w.pret) w.brut += m.t; break
     case 'outil': {
       if (!cours) break
-      const a = action(m.t); if (!a || /toolsearch/i.test(a)) break
+      penser(t)
+      const a = action(m.t)
+      if (m.id && !MUETS.test(m.nom || '')) {
+        const x = travail(t, m.id, m.nom); x.pret = true; x.entree = m.entree || {}; x.depuis = Date.now(); x.sous = !!m.sous; x.titre = a
+        if (x.genre !== 'ecran') montrer(x, t)
+      }
+      if (!a || /toolsearch/i.test(a)) break
       const s = seg(t) || ouvrirSeg(t); if (s.actions[s.actions.length - 1] !== a) s.actions.push(a)
       clearTimeout(minuteurParole); parlerLaSuite('pause')
       // action non commentée par Claude : une phrase simple, pas plus d'une toutes les 7 s, jamais par-dessus la voix
-      if (m.dire && !tourMobile && !commente && !VOIX.enCours() && Date.now() - derniereAnnonce > 7000) { VOIX.dire(m.dire); derniereAnnonce = Date.now() }
+      if (m.dire && F === active && !tourMobile && !commente && !VOIX.enCours() && Date.now() - derniereAnnonce > 7000) { VOIX.dire(m.dire); derniereAnnonce = Date.now() }
       commente = false; break
     }
+    case 'sortie-direct': if (w && !w.fin) w.sortie = m.t; break
+    case 'sortie': {
+      if (!w) break
+      if (w.genre === 'commande' && !m.erreur && DERRIERE.test(m.t)) { w.derriere = true; break }   // elle continue derrière, sa sortie aussi
+      w.sortie = m.t; w.erreur = !!m.erreur; w.patch = m.patch; w.fin = Date.now(); w.pret = true
+      if (cours && w.genre !== 'ecran' && !w.sous) montrer(w, t); break
+    }
+    case 'derriere': F.derriere = m.l; for (const x of m.l) { const y = chercherTravail(x.id); if (y && !y.fin) { y.derriere = true; x.t = titreDe(y) } } break
+    case 'derriere-fini': if (w) { w.fin = Date.now(); w.derriere = false; w.erreur = !!m.rate } F.derriere = F.derriere.filter(x => x.id !== m.id); break
     // un geste de Mini, avec ses mots : « Je clique sur « Valider » »
-    case 'geste': { if (!cours) break; const s = seg(t) || ouvrirSeg(t), g = s.gestes ??= []; if (g[g.length - 1] !== m.t) g.push(m.t); break }
-    case 'image': t.captures.push({ src: m.src, fichier: m.fichier }); break
+    case 'geste': {
+      if (!cours) break
+      const s = seg(t) || ouvrirSeg(t), g = s.gestes ??= []; if (g[g.length - 1] !== m.t) g.push(m.t)
+      if (w && (w.gestes ??= [])[w.gestes.length - 1]?.t !== m.t) w.gestes.push({ t: m.t, rang: ++ordre }); break
+    }
+    case 'image': {
+      const c = { src: m.src, fichier: m.fichier, direct: !!m.direct, rang: ++ordre, w }
+      t.captures.push(c); if (w) w.images.push(c); if (cours) montrer(c, t)
+      // un long travail à l'écran : on garde les moments, pas chaque image du film
+      if (t.captures.length > 60) { const v = t.captures.splice(Math.max(0, t.captures.findIndex(x => x.direct && x !== vueChoisie)), 1)[0]; if (v.w) v.w.images = v.w.images.filter(x => x !== v) }
+      break
+    }
     case 'fichier': if (!t.fichiers.some(f => f.chemin.toLowerCase() === m.chemin.toLowerCase())) t.fichiers.push({ chemin: m.chemin, cree: !!m.cree }); break
     case 'plan': t.plan = m.l.map((x, i) => ({ t: x, fait: !!(t.plan[i] && t.plan[i].t === x && t.plan[i].fait) })); t.segs.forEach(s => { s.p = 0 }); break
     case 'coche': if (t.plan[m.n - 1]) { t.plan[m.n - 1].fait = true; const s = seg(t); if (s) s.clos = true } break
+    case 'file': if (cours && !t.ajouts.includes(m.t)) t.ajouts.push(m.t); break           // ajouté depuis le téléphone
+    case 'statut': F.statut = m.t; break
+    case 'relance': F.statut = 'Je m’étais bloqué, je reprends'; for (const x of t.travaux) if (!x.fin && !x.derriere) { x.fin = Date.now(); x.coupe = true } break
     case 'erreur': t.erreur = erreurClaire(m.t); break
-    case 'fin': finir(t, m.arrete); break
+    case 'fin': finir(t, m.arrete, m.echap); break
   }
   dessiner(); majEnvoyer()
-})
+}
 // un tour ne se termine (et ne s'enregistre) qu'une fois
-function finir(t, arrete) {
+function finir(t, arrete, echap) {
   if (t.etat !== 'cours') return
-  const s = seg(t); if (s) s.fin = Date.now()
-  t.duree = (Date.now() - t.debut) / 1000
+  const s = seg(t), n = Date.now(); if (s) s.fin = n
+  t.duree = (n - t.debut) / 1000; t.echap = !!echap
   t.etat = t.erreur ? 'erreur' : arrete ? 'arrete' : 'fini'
-  // une seule demande annoncée, tout est fini : pas de case oubliée
+  for (const w of t.travaux) if (!w.fin && !(w.derriere && !arrete)) { w.fin = n; w.coupe = !!arrete }
+  if (arrete) F.derriere = []
+  F.statut = ''; F.pense = 0; if (vueChoisie) vueChoisie = null
   mettreOccupe(false); clearTimeout(minuteurParole)
   if (!arrete) { SONS.reponse(); parlerLaSuite(true) }
-  if (!VOIX.enCours()) LOGO.etat('repos')
+  if (F !== active) F.nouveau = !arrete; else if (!VOIX.enCours()) LOGO.etat('repos')
   if (!t.q) return
   const l = etapes(t).map(x => ({ t: nomEtape(x), d: x.actions, g: x.gestes, s: Math.round((x.fin - x.debut) / 1000), p: x.p }))
-  B.memoriser({ q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier), fichiers: t.fichiers })
-  window.dispatchEvent(new CustomEvent('tour-fini', { detail: t }))
+  F.garde = B.memoriser({ conv: F.id, remplace: !!t.suite, q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
 }
-function mettreOccupe(v) { occupe = v; corps.classList.toggle('occupe', v); LOGO.etat(v ? 'reflexion' : VOIX.enCours() ? 'parole' : 'repos'); majEnvoyer() }
+function mettreOccupe(v) {
+  occupe = v
+  if (F === active) { corps.classList.toggle('occupe', v); LOGO.etat(v ? 'reflexion' : VOIX.enCours() ? 'parole' : 'repos') }
+  majEnvoyer()
+}
 
 // découpe en phrases ce qui est arrivé et pas encore dit (rien après un bloc de code ouvert)
 function parlerLaSuite(tout) {
-  if (tourMobile || !VOIX.estActif()) { ditJusqua = texteDit.length; return }
+  // une seule voix : celle de la conversation où tu es
+  if (F !== active || tourMobile || !VOIX.estActif()) { ditJusqua = texteDit.length; return }
   let lisible = texteDit.replace(/\[\[[^\]]*$/, '')
   if ((lisible.match(/```/g) || []).length % 2) lisible = lisible.slice(0, lisible.lastIndexOf('```'))
   const reste = (tout === true ? texteDit : lisible).slice(ditJusqua), re = /[^.!?…\n]*?[.!?…]+(?=\s|$)|[^\n]+\n/g
@@ -86,21 +147,24 @@ function parlerLaSuite(tout) {
 window.addEventListener('voix-finie', () => { majEnvoyer() })
 
 // ───────────────── un seul bouton, qui dit ce qu'il fait ─────────────────
-function majEnvoyer() {
+const majEnvoyer = () => avec(active, () => {
   // un texte sélectionné accompagne la demande, il n'en est pas une
   const plein = saisie.value.trim() || fichiers.length
   const parle = VOIX.enCours()
-  envoyerBtn.textContent = occupe ? (saisie.value.trim() ? 'Ajouter' : 'Arrêter') : plein ? 'Envoyer' : parle ? 'Couper la voix' : 'Parler'
+  const stop = occupe && !saisie.value.trim(); envoyerBtn.classList.toggle('arret', stop)
+  envoyerBtn.textContent = occupe ? (stop ? 'Arrêter' : 'Ajouter') : plein ? 'Envoyer' : parle ? 'Couper la voix' : 'Parler'
   const t = courant()
   saisie.placeholder = corps.dataset.vue === 'conversations' ? 'Cherche une conversation' : occupe ? 'Ajoute une précision' : t && question(t) ? 'Réponds à Claude' : t ? 'Demande autre chose' : 'Demande à Claude'
-}
+})
 new MutationObserver(majEnvoyer).observe(corps, { attributes: true, attributeFilter: ['data-vue'] })
 function toutArreter() {
-  if (occupe) B.arreter()
+  if (occupe) { F.finsAttendues++; B.arreter(F.id) }
   VOIX.stop()
   const t = courant(); if (t && t.etat === 'cours') finir(t, true)
   dessiner(); majEnvoyer()
 }
+// ce qui tourne encore derrière, sans réponse en cours
+function arreterDerriere() { F.finsAttendues++; B.arreter(F.id); F.derriere = []; for (const t of tours) for (const w of t.travaux) if (!w.fin) { w.fin = Date.now(); w.derriere = false; w.coupe = true } redessinerTout() }
 window.envoyerTexte = t => { saisie.value = t; envoyer() }
 function envoyer() {
   const ecrit = saisie.value.trim()
@@ -108,7 +172,7 @@ function envoyer() {
   // Claude travaille et tu as écrit quelque chose : ça s'ajoute à son travail, rien n'est coupé
   if (occupe && ecrit) {
     courant().ajouts.push(ecrit); SONS.envoyer(); noterDemande(ecrit); saisie.value = ''
-    B.demander({ question: ecrit, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+    B.demander({ conv: F.id, question: ecrit, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
     dessiner(); return
   }
   if (occupe) return toutArreter()
@@ -117,7 +181,7 @@ function envoyer() {
   VOIX.stop(); montrerVue(null)
   nouveauTour(t); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
   saisie.value = ''
-  B.demander({ question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+  B.demander({ conv: F.id, question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
   redessinerTout(); majEnvoyer()
 }
 $('#barre').addEventListener('submit', e => { e.preventDefault(); envoyer() })
@@ -192,15 +256,16 @@ function listeConversations() {
   })
 }
 function ligneConversation(c, i) {
-    const b = el(`<button type="button" class="conv"><span class="no">${i + 1}</span><b class="mots"></b><time></time><small></small>${c.attend ? '<span class="reponds">attend ta réponse</span>' : ''}</button>`)
+    const b = el(`<button type="button" class="conv"><span class="no">${i + 1}</span><b class="mots"></b><time></time><small></small>${c.fenetre && fenetreDe(c.fenetre) ? '<span class="reponds ouverte">ouverte</span>' : c.attend ? '<span class="reponds">attend ta réponse</span>' : ''}</button>`)
     b.querySelector('b').textContent = c.titre; b.querySelector('time').textContent = heure(c.maj)
     b.querySelector('small').textContent = c.fin || `${c.n} demande${c.n > 1 ? 's' : ''}`
-    b.onclick = () => ouvrirConversation(c.cle)
+    b.onclick = e => ouvrirConversation(c.cle, e.ctrlKey)
+    b.onauxclick = e => { if (e.button === 1) ouvrirConversation(c.cle, true) }
     return b
 }
 // accueil du plein écran : les trois dernières conversations, celles qui t'attendent d'abord
 async function accueil() {
-  if (tours.length || !plein()) return
+  if (active.tours.length || !plein()) return
   histo = await B.historique() || histo
   const l = [...histo.conversations].slice(0, 12).sort((a, b) => (!!b.attend - !!a.attend) || b.maj - a.maj).slice(0, 3)
   $('#reprendre').replaceChildren(...l.map((c, i) => { const b = ligneConversation(c, i); if (jourDe(c.maj) !== 'Aujourd’hui') b.querySelector('time').textContent = jourDe(c.maj) === 'Hier' ? 'hier' : heure(c.maj); return b }))
@@ -210,23 +275,33 @@ $('#liste-conv').addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' && i < l.length - 1) { e.preventDefault(); l[i + 1].focus() }
   if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? l[i - 1] : saisie).focus() }
 })
-// rouvre une conversation : la prochaine demande la continue
-async function ouvrirConversation(cle) {
-  if (occupe) toutArreter()
+// rouvre une conversation : la prochaine demande la continue. Celle d'ici travaille : elle s'ouvre à côté.
+async function ouvrirConversation(cle, cote) {
+  const la = histo.conversations.find(c => c.cle === cle), deja = la && la.fenetre && fenetreDe(la.fenetre)
+  if (deja && deja.tours.length) { saisie.value = ''; montrerVue(null); activer(deja); return }
+  if (cote ? tours.length : occupe || F.derriere.length) { saisie.value = ''; montrerVue(null); if (!ouvrirACote()) return }
   VOIX.stop()
-  const c = await B.conversation(cle); if (!c) return
-  viderFil(); saisie.value = ''; montrerVue(null)
-  for (const e of c.echanges) {
-    const [q, ...ajouts] = String(e.q).split('\n+ ')
-    const segs = (e.etapes || []).map(s => ({ t: s.t, actions: s.d || [], gestes: s.g || [], debut: 0, fin: (s.s || 0) * 1000, p: s.p ?? -1 }))
-    // avant la version 2.1, tout le texte était mélangé : la réponse est le dernier morceau
-    segs.push({ t: e.fin || (segs.length ? String(e.r).split(/\n\n/).slice(segs.length).join('\n\n') || e.r : e.r) || '', actions: [], debut: 0, fin: 0, p: -1 })
-    nouveauTour(q, { ajouts, segs, plan: e.plan || [], fichiers: e.fichiers || [], captures: e.captures || [], duree: e.duree || 0, etat: 'fini' })
-  }
-  redessinerTout(); majEnvoyer(); saisie.focus()
+  const W = active, c = await B.conversation(W.id, cle); if (!c) return
+  avec(W, () => {
+    viderFil()
+    for (const e of c.echanges) {
+      const [q, ...ajouts] = String(e.q).split('\n+ ')
+      const segs = (e.etapes || []).map(s => ({ t: s.t, actions: s.d || [], gestes: s.g || [], debut: 0, fin: (s.s || 0) * 1000, p: s.p ?? -1 }))
+      // avant la version 2.1, tout le texte était mélangé : la réponse est le dernier morceau
+      segs.push({ t: e.fin || (segs.length ? String(e.r).split(/\n\n/).slice(segs.length).join('\n\n') || e.r : e.r) || '', actions: [], debut: 0, fin: 0, p: -1 })
+      const captures = (e.captures || []).map(x => ({ ...x, rang: ++ordre })), travaux = (e.travaux || []).map(g => reprendre(g, captures))
+      for (const w of travaux) for (const x of w.images) { x.w = w; x.rang = ++ordre }
+      nouveauTour(q, { ajouts, segs, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
+    }
+  })
+  saisie.value = ''; montrerVue(null); redessinerTout(); majEnvoyer(); saisie.focus()
 }
-function nouvelleConversation() {
-  B.nouvelle(); VOIX.stop(); mettreOccupe(false); viderFil(); montrerVue(null); saisie.value = ''; majEnvoyer(); accueil(); saisie.focus()
+// ici si Claude est libre ; à côté s'il travaille, il continue
+async function nouvelleConversation(ici) {
+  if (ici !== true && (occupe || F.derriere.length)) { ouvrirACote(); return }
+  if (occupe) toutArreter()
+  VOIX.stop(); const W = active; viderFil(); W.nouveau = false; montrerVue(null); saisie.value = ''; majEnvoyer(); accueil(); saisie.focus()
+  await W.garde; B.nouvelle(W.id)
 }
 
 // ───────────────── une seule vue à la fois ─────────────────
@@ -238,6 +313,7 @@ async function montrerVue(v) {
   for (const b of document.querySelectorAll('[data-action=conversations], [data-action=reglages]')) b.classList.toggle('fort', b.dataset.action === v)
   if (v === 'reglages') peindreReglages(await B.config())
   if (v === 'conversations') { histo = await B.historique() || histo; demandes = histo.demandes || demandes; listeConversations() }
+  if (fenetres.length > 1) dessinerSuivi()                                // côte à côte : la vue prend la place, puis la rend
   if (!v) requestAnimationFrame(() => suivreBas(true))
   saisie.focus()
 }
@@ -266,7 +342,7 @@ function changerTaille(p = !plein()) { localStorage.mode = p ? 'plein' : 'petit'
 let restants = '', restantsLong = ''
 const ACTIONS = {
   conversations: () => montrerVue('conversations'), reglages: () => montrerVue('reglages'), 'fermer-vue': () => montrerVue(null),
-  nouvelle: nouvelleConversation, taille: () => changerTaille(),
+  nouvelle: () => nouvelleConversation(), cote: ouvrirACote, ensemble: coteACote, direct: revenirDirect, taille: () => changerTaille(),
   limites: () => { B.usage(); document.querySelectorAll('.limite').forEach(b => { const long = b.dataset.long = b.dataset.long ? '' : '1'; b.textContent = long ? restantsLong : restants }) },
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-action]'); if (b) ACTIONS[b.dataset.action]() })
@@ -313,8 +389,15 @@ B.sur('panneau-voix', () => { if (corps.dataset.vue !== 'reglages') montrerVue('
 // ───────────────── ouverture, fermeture, clavier ─────────────────
 document.addEventListener('keydown', e => {
   if (e.key === 'F11') { e.preventDefault(); changerTaille() }
+  if (e.ctrlKey && !e.altKey) {
+    const n = Number(e.key), k = e.key.toLowerCase()
+    const f = k === 'n' ? () => nouvelleConversation() : k === 't' || k === '\\' ? ouvrirACote : k === 'w' && fenetres.length > 1 ? () => fermerFenetre(active) : k === 'tab' && fenetres.length > 1 ? () => suivante(e.shiftKey ? -1 : 1) : n && fenetres[n - 1] ? () => activer(fenetres[n - 1]) : null
+    if (f) { e.preventDefault(); f(); return }
+  }
   if (e.key !== 'Escape') return
+  // Échap annule ce qui est devant : la vue ouverte, puis la réponse en cours, puis le micro, puis la barre
   if (corps.dataset.vue) montrerVue(null)
+  else if (occupe) toutArreter()
   else if (corps.classList.contains('voix')) window.dispatchEvent(new Event('taire'))
   else B.cacher()
 })
@@ -323,7 +406,7 @@ document.documentElement.style.setProperty('--haut-max', Math.min(660, screen.av
 new ResizeObserver(() => { if (!plein()) B.taille(Math.ceil($('#scene').getBoundingClientRect().height)) }).observe($('#scene'))
 B.sur('ouvrir', () => {
   corps.classList.add('ouvert'); LOGO.ouvrir(); SONS.ouvrir(); B.usage(); soleil.place = null
-  dessinerSuivi(); accueil(); setTimeout(() => { saisie.focus(); suivreBas(true) }, 60)
+  active.nouveau = false; redessinerTout(); accueil(); setTimeout(() => { saisie.focus(); suivreBas(true) }, 60)
 })
 B.sur('fermer', () => { corps.classList.remove('ouvert'); LOGO.ferme(); SONS.fermer(); montrerVue(null) })
 majEnvoyer(); dessinerSuivi()

@@ -50,6 +50,9 @@ export async function preparer($: $, cwdDepart: string) {
   E.fenetre = ((await $.store.get('fenetre')) as boolean | undefined) ?? true
   E.captures = ((await $.store.get('captures')) as boolean | undefined) ?? true
   E.off = (await $.env.get('ECONOME_OFF')) === '1'
+  E.hey = (await $.env.get('CLAUDE_BARRE')) === '1'
+  if (E.hey) { E.sonnette = false; E.fenetre = false; E.captures = false } // la barre montre déjà les travaux et les images, et prévient à la fin
+  E.travail = false; E.reglesDonnees = false
   if (E.off) { E.actif = false; return } // claude annexe lancé par la loupe : rien à préparer
   E.finTour = 0
   E.testCompact = (await $.env.get('ECONOME_TEST_COMPACT')) === '1'
@@ -76,7 +79,7 @@ export async function preparer($: $, cwdDepart: string) {
   if (memo) {
     E.conv = memo.conv; E.decision = decisionGardee(memo.decision); E.finTour = memo.finTour; E.projetActif = memo.projetActif; E.echange = memo.echange ?? 0
     E.recents = memo.recents ?? []; E.derniereDemande = memo.demande ?? ''; recherchesPerdues = memo.recherches ?? []
-    E.design = memo.design ?? 0; E.methodeDonnee = memo.methodeDonnee ?? false; E.vues = memo.vues ?? []; E.page = memo.page?.lire ? memo.page : undefined; E.pageLue = new Set(memo.pageLue ?? [])
+    E.design = memo.design ?? 0; E.methodeDonnee = memo.methodeDonnee ?? false; E.vues = memo.vues ?? []; E.travail = memo.travail ?? false; E.reglesDonnees = memo.reglesDonnees ?? false; E.page = memo.page?.lire ? memo.page : undefined; E.pageLue = new Set(memo.pageLue ?? [])
     E.carnet = '' // déjà donné à cette conversation
   } else {
     E.echange = 0; E.design = 0; E.methodeDonnee = false; E.vues = []; E.page = undefined; E.pageLue.clear(); E.pageRappelee = false
@@ -87,7 +90,7 @@ export async function preparer($: $, cwdDepart: string) {
   if (E.projet) E.projetsVus.add(E.projet.toLowerCase())
   E.mesure = 'stats:' + E.conv
   E.durees = ((await $.store.get('durees')) as Record<string, number[]> | undefined) ?? {}
-  E.fondOk = E.test || /^(cli|claude-vscode|claude-desktop)$/.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')
+  E.fondOk = E.test || E.hey || /^(cli|claude-vscode|claude-desktop)$/.test((await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? '')
   E.dernierCout = (await $.session.usage()).cost?.usd ?? 0
 }
 
@@ -95,32 +98,33 @@ export async function declarerOutils($: $) {
   await $.command.register({ name: 'eco', description: 'econome : état | score [jours] | carnet | son [on|off|test] | popup [on|off|test|place] | on | off | reset | carte [dossier]' })
   // n°12 / n°17 : les outils d'econome
   await $.tool.register({
-  name: 'lire_et_repondre', isDeferred: false,
+  name: 'lire_et_repondre', isDeferred: E.hey,
   description: 'Pose une question sur un ou plusieurs gros fichiers SANS les charger dans ta conversation : un modèle annexe les lit en entier et ne te renvoie que la réponse (chemins, numéros de ligne). Pour comprendre, localiser, résumer. Pour modifier, lis ensuite la plage exacte avec Read.',
   inputSchema: { type: 'object', properties: { fichiers: { type: 'array', items: { type: 'string' }, description: 'chemins absolus' }, question: { type: 'string' } }, required: ['fichiers', 'question'] },
   })
   await $.tool.register({
-  name: 'regarder', isDeferred: false,
+  name: 'regarder', isDeferred: E.hey,
   description: 'Pose une question sur une ou plusieurs images (captures, rendus) SANS les charger dans ta conversation : un modèle annexe les regarde et répond en texte. Jamais pour juger un design ou un rendu : dans ce cas, lis l\'image toi-même.',
   inputSchema: { type: 'object', properties: { images: { type: 'array', items: { type: 'string' }, description: 'chemins absolus' }, question: { type: 'string' } }, required: ['images', 'question'] },
   })
   await $.tool.register({
-  name: 'rechercher', isDeferred: false,
+  name: 'rechercher', isDeferred: E.hey,
   description: 'Recherche web faite à côté (plusieurs recherches et pages lues) ; ne renvoie qu\'une réponse courte et sourcée. À préférer à WebSearch/WebFetch dès qu\'il faut plus d\'une recherche. Tourne en arrière-plan : la réponse arrive d\'elle-même en 1 à 3 min, continue ton travail pendant ce temps.',
   inputSchema: { type: 'object', properties: { question: { type: 'string' }, attendre: { type: 'boolean', description: 'true : bloque jusqu\'à la réponse (seulement si rien d\'autre ne peut avancer sans elle)' } }, required: ['question'] },
   })
   await $.tool.register({
-  name: 'rappel', isDeferred: false,
+  name: 'rappel', isDeferred: E.hey,
   description: 'Retrouve un détail EXACT de CETTE conversation perdu dans un résumé (code, commande, valeur, chemin, décision, ce que l\'utilisateur a dit) : chaque échange est archivé mot pour mot et numéroté #n (voir le sommaire). Donne question, ou numeros pour relire des échanges entiers.',
   inputSchema: { type: 'object', properties: { question: { type: 'string' }, numeros: { type: 'array', items: { type: 'number' }, description: 'numéros d\'échanges #n à relire en entier' } } },
   })
   await $.tool.register({
-  name: 'souvenir', isDeferred: false,
+  name: 'souvenir', isDeferred: E.hey,
   description: 'Cherche dans les anciennes conversations avec cet utilisateur et les carnets de projet : comment une chose a été faite, déployée, réglée, quel bug a été corrigé, ce qui a été décidé. Avant de redécouvrir quelque chose de déjà fait.',
   inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'question avec les mots-clés précis (nom du projet, de l\'outil, du fichier)' } }, required: ['question'] },
   })
+  if (E.hey) return // la barre prévient elle-même
   await $.tool.register({
-  name: 'sonner', isDeferred: false,
+  name: 'sonner', isDeferred: E.hey,
   description: "Fait sonner le PC de l'utilisateur, qui fait souvent autre chose pendant que tu travailles. genre « besoin » : tu es bloqué sans lui (connexion, captcha, mot de passe, choix, geste à faire à la main). genre « montrer » : quelque chose est affiché et mérite son œil maintenant (rendu, page, jeu lancé). Inutile avant AskUserQuestion et à la fin d'un long travail : ça sonne tout seul.",
   inputSchema: { type: 'object', properties: { genre: { type: 'string', enum: ['besoin', 'montrer'] }, raison: { type: 'string', description: 'une phrase courte, affichée à l’écran : quoi faire ou regarder, et où' } }, required: ['genre', 'raison'] },
   })

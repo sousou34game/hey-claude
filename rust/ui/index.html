@@ -17,6 +17,8 @@
     <nav>
       <button type="button" class="lien" data-action="conversations">Conversations</button>
       <button type="button" class="lien" data-action="nouvelle">Nouvelle conversation</button>
+      <button type="button" class="lien" data-action="cote" title="Ctrl + T" hidden>Ouvrir à côté</button>
+      <button type="button" class="lien" data-action="ensemble" hidden>Côte à côte</button>
     </nav>
     <nav>
       <button type="button" class="lien limite" data-action="limites" hidden></button>
@@ -25,8 +27,9 @@
     </nav>
   </header>
 
-  <!-- la conversation -->
-  <main id="fil" aria-live="polite" tabindex="-1"></main>
+  <!-- les conversations ouvertes : une seule en grand avec des onglets, ou toutes côte à côte -->
+  <div id="onglets" aria-label="Conversations ouvertes" hidden></div>
+  <div id="fenetres"></div>
   <button type="button" id="direct" hidden>Revenir au direct</button>
 
   <!-- plein écran, avant la première demande -->
@@ -38,9 +41,12 @@
 
   <!-- plein écran, à droite : ce que Claude voit et où il en est -->
   <aside id="suivi" aria-label="Suivi">
-    <figure id="vue" hidden><img alt="Ce que Claude regarde"><figcaption></figcaption></figure>
+    <figure id="vue" hidden><div class="ecran grand"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div></div><figcaption></figcaption></figure>
     <div id="bobine" hidden></div>
-    <section id="avance" class="bulle" hidden><h2></h2><div class="corps"></div></section>
+    <section id="avance" class="bulle" hidden>
+      <div><h2></h2><div class="corps"></div></div>
+      <div><p class="titre-journal"><span></span><button type="button" class="lien" data-action="direct" hidden>Revenir au direct</button></p><div class="journal"></div></div>
+    </section>
     <section id="faits" class="bulle" hidden><h2>Fichiers</h2><div class="fichiers"></div></section>
   </aside>
 
@@ -95,6 +101,7 @@
       <footer id="pied"><div>
         <button type="button" class="lien" data-action="conversations">Conversations</button>
         <button type="button" class="lien" data-action="nouvelle">Nouvelle</button>
+        <button type="button" class="lien" data-action="cote" title="Ctrl + T" hidden>Ouvrir à côté</button>
         <span class="vide"></span>
         <button type="button" class="lien limite" data-action="limites" hidden></button>
         <button type="button" class="lien" data-action="reglages">Réglages</button>
@@ -104,11 +111,15 @@
   </div>
 </div>
 
+<p id="avis" role="status" hidden></p>
+
 <!-- un seul soleil : près de la barre, c'est à toi ; dans la conversation, Claude travaille -->
 <div id="orbe" title="Claude"><canvas id="logo" width="200" height="200"></canvas></div>
 
 <script src="sons.js"></script>
+<script src="travail.js"></script>
 <script src="fil.js"></script>
+<script src="fenetres.js"></script>
 <script src="barre.js"></script>
 <script src="micro.js"></script>
 </body>

@@ -4,7 +4,6 @@
 // - Deux processus attendent d'avance quand l'appli sert (premier mot en moins d'une seconde), puis s'éteignent après 5 min.
 // - Limite de l'abonnement atteinte : le relais est prévenu avec l'heure de retour et passe sur son secours.
 use crate::outils::*;
-use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -277,18 +276,6 @@ pub fn annuler(id: &str) {
         ANNULEES.lock().unwrap().insert(id.into());
         tuer_arbre(pid);
     }
-}
-
-// ───── voix : un texte lu avec une vraie voix (même service que la barre) → mp3 ─────
-pub fn dire(m: &Value) {
-    let voix = m["voix"].as_str().filter(|v| v.len() < 60 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).unwrap_or("en-GB-SoniaNeural");
-    let debit = m["debit"].as_str().filter(|v| v.len() < 6 && v.ends_with('%')).unwrap_or("+0%");
-    let texte: String = m["t"].as_str().unwrap_or("").chars().take(1500).collect();
-    let r = match crate::voix::synthese(&texte, voix, debit) {
-        Ok(b) => json!({ "k": "ia", "id": m["id"], "audio": base64::engine::general_purpose::STANDARD.encode(b), "fin": true }),
-        Err(e) => json!({ "k": "ia", "id": m["id"], "erreur": e }),
-    };
-    let _ = crate::distant::poster_ia(&r);
 }
 
 // ───── garde : la copie des progrès d'une appli, rangée sur le PC (un téléphone perdu ne perd rien) ─────

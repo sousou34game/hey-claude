@@ -36,6 +36,7 @@ async function suiteDuTour($: $, demande: string, reponse: string, raison: strin
   const fini = raison === 'answer'
   const libre = () => E.tourId === tour && !E.tourEnCours && !E.compactEnCours
   if (E.cartesSales.size) { const r = [...E.cartesSales]; E.cartesSales.clear(); await cartesDe($, r) }
+  if (E.hey && !E.travail) { await archiver($, demande, reponse); return }
   const echange = await archiver($, demande, reponse)
   // carnet et contrôle en même temps
   const pCarnet = (E.notes.length || demande.trim().length + reponse.trim().length > 60 ? majChantier($, { demande, reponse, fichiers: echange?.fichiers }) : Promise.resolve(undefined))

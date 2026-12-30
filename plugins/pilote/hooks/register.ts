@@ -6,6 +6,7 @@ import type { Register, EngineInterface } from 'claude-code'
 //            4) agent Sonnet « pilote:pilote » : la boucle et ses images restent hors de la conversation principale
 //            5) pilote.exe compilé (≈0,3 s par action, pas de PowerShell)
 //            6) outil « faire » : une tâche entière menée par un petit Claude à part (~2 s par geste)
+//            7) un seul Claude à la fois a la souris (tour.cs) : les autres conversations attendent leur tour
 // Arrêt : touche Échap pendant qu'il agit (arrête la tâche en cours), ou /pilote off.
 
 type $ = EngineInterface
@@ -15,7 +16,8 @@ type Rep = { ok: boolean; urgence?: boolean; erreur?: string; titre?: string; el
   trouve?: boolean; ou?: string; nom?: string; type?: string; x?: number; y?: number; expire?: boolean; ms?: number
   verdict?: string; aire?: number; texte?: string; sortie?: number
   valeur?: string; coche?: 'oui' | 'non'; secret?: boolean; rect?: [x: number, y: number, w: number, h: number]
-  lignes?: [texte: string, x: number, y: number, w: number, h: number][]; w?: number; h?: number; couvert?: boolean } & Partial<Carte>
+  lignes?: [texte: string, x: number, y: number, w: number, h: number][]; w?: number; h?: number; couvert?: boolean
+  occupe?: boolean; fige?: boolean; pris?: boolean; stop?: boolean } & Partial<Carte>
 type Bloc = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg' | 'image/png'; data: string } }
 
 const LARGEUR = 1024
@@ -34,6 +36,15 @@ const P = {
   // overlay : cadre jaune + chat transparent
   overlayExe: '',
   debutTour: 0,   // début du tour principal : un Échap plus récent arrête les actions de ce tour
+  // la souris : une seule conversation à la fois
+  tenue: false,        // elle est à nous
+  tenueDepuis: 0,      // depuis quand on l'a, ou on l'attend (0 = ni l'un ni l'autre) : un Échap d'avant ne nous était pas destiné
+  finAction: 0,
+  outils: 0,           // outils du pilote en cours
+  taches: 0,           // dont des tâches entières (« faire ») : la souris reste à nous pendant qu'il réfléchit
+  stoppe: false,       // l'utilisateur a tout arrêté : plus un geste jusqu'à sa prochaine demande
+  conv: '',            // numéro de la conversation dans Hey Claude : son suivi en direct (geste-c<n>.txt, faire-c<n>.jpg)
+  gesteDit: '',
   overlay: '',
   avecChat: true,
   avecCadre: true,
@@ -91,7 +102,7 @@ const pause = async ($: $, ms: number) => {
 const borne = (v: unknown, def: number, max: number) => (typeof v === 'number' ? Math.min(Math.max(v, 0), max) : def)
 
 // ───────── pilote.exe ─────────
-const SOURCES = ['pilote.cs', 'cerveau.cs', 'ecran.cs', 'stabilite.cs']   // serveur, petits Claude, images d'écran, « l'écran a fini de bouger »
+const SOURCES = ['pilote.cs', 'tour.cs', 'cerveau.cs', 'ecran.cs', 'stabilite.cs']   // serveur, à qui est la souris, petits Claude, images d'écran, « l'écran a fini de bouger »
 async function compiler($: $) {
   if (await $.fs.exists(P.exe)) return
   const cs = SOURCES.map(n => `${$.plugin.root}/hooks/${n}`.replace(/\//g, '\\'))
@@ -131,7 +142,7 @@ async function demarrerServeur($: $) {
         if (m) P.port = Number(m[1])
       }
     } catch (err) { $.ui.log(`pilote serveur : ${err}`, { to: 'debug' }) }
-    P.port = 0; P.serveurLance = false   // arrêté : relancé au prochain appel
+    P.port = 0; P.serveurLance = false; P.tenue = false   // arrêté : relancé au prochain appel
   })()
 }
 
@@ -142,16 +153,76 @@ async function preparerGuetteur($: $) {
   await $.process.run(['cmd', '/c', 'copy', '/y', P.exe.replace(/\//g, '\\'), dest], { timeoutMs: 15000 }).catch(() => {}) // en cours d'usage : garde l'ancienne copie
 }
 
+const GESTES = new Set(['clic', 'remplir', 'choisir', 'glisser', 'molette', 'texte', 'touches'])
+async function demander($: $, args: (string | number)[]): Promise<Rep | undefined> {
+  const h = await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: args.map(String).join('\n') })
+  return h.ok ? JSON.parse(h.text) as Rep : undefined
+}
+
+// ───────── à qui est la souris ? ─────────
+// Un seul Claude à la fois s'en sert. Les autres attendent ici, 5 minutes au plus, et Échap les libère aussi.
+const ECHAP = 'L’utilisateur a appuyé sur Échap : il veut que tu ARRÊTES. N’agis plus, dis-lui juste en une phrase que tu as arrêté.'
+async function prendreTour($: $) {
+  if (!P.actif) throw new Error('pilote est arrêté par l’utilisateur (/pilote on pour reprendre). N’agis plus, préviens-le.')
+  if (await stoppeParEchap($)) throw new Error(ECHAP)
+  await serveurPret($).catch(() => {})
+  const debut = await $.clock.now()
+  for (let essai = 0; P.port; essai++) {
+    const r = await demander($, ['tour', essai ? 4000 : 0, P.taches ? 1 : 0]).catch(() => undefined)
+    if (!r?.ok) return   // serveur en train de repartir : le geste prendra la souris lui-même
+    const t = await $.clock.now()
+    P.finAction = t
+    if (r.pris) {
+      P.tenueDepuis = t - (r.ms ?? 0)
+      if (!P.tenue) { P.tenue = true; ecrireOverlay($) }
+      if (essai) await signaler($, 'J’ai la souris, j’y vais')
+      return
+    }
+    if (!essai) { P.tenue = false; P.tenueDepuis = debut; $.ui.status('pilote · attend la souris'); await signaler($, 'J’attends la souris : une autre conversation s’en sert') }
+    if (await stoppeParEchap($)) throw new Error(ECHAP)
+    if (t - debut > 300000) { P.tenueDepuis = 0; throw new Error('Une autre conversation se sert de la souris depuis plus de 5 minutes. Avance sur ce qui n’en a pas besoin, ou réessaie plus tard ; si rien d’autre n’est possible, dis-le en une phrase à l’utilisateur.') }
+  }
+}
+async function rendreTour($: $) {
+  if (!P.tenue) return
+  P.tenue = false; P.tenueDepuis = 0
+  if (P.port) await demander($, ['rendre']).catch(() => undefined)
+  await ecrireMaintenant($).catch(() => {})
+}
+// un outil qui touche à la souris ou au clavier : son tour d'abord, et rien ne se perd s'il échoue
+async function avecSouris($: $, e: unknown, outil: 'faire' | 'souris' | 'clavier' | 'enchainer') {
+  const tache = outil === 'faire', x = e as Record<string, unknown>
+  P.outils++; if (tache) P.taches++
+  try {
+    await prendreTour($)
+    return outil === 'faire' ? await outil_faire($, x) : outil === 'souris' ? await outil_souris($, x) : outil === 'clavier' ? await outil_clavier($, x) : await outil_enchainer($, x)
+  } catch (err) { return refus(err) } finally {
+    P.outils--; if (tache && !--P.taches && P.port && P.tenue) void demander($, ['tour', 0, 0]).catch(() => {})
+    P.finAction = await $.clock.now(); ecrireOverlay($)
+    if (P.stoppe && !P.outils) void rendreTour($)
+  }
+}
+// Hey Claude montre en direct ce que fait chaque conversation : une ligne par geste
+async function signaler($: $, texte: string) {
+  if (!P.conv || !texte || texte === P.gesteDit) return
+  P.gesteDit = texte
+  await $.fs.write(`${P.dossier}/geste-c${P.conv}.txt`, `${await $.clock.now()} ${texte.replace(/\s+/g, ' ')}\n`).catch(() => {})
+}
+
 async function exe($: $, args: (string | number)[], timeoutMs = 30000): Promise<Rep> {
   await compiler($)
   P.derniereAction = await $.clock.now()
-  await viser($, args[0] === 'calme' ? args.slice(2) : args)
+  const action = args[0] === 'calme' ? args.slice(2) : args
+  await viser($, action)
   if (P.port) {
     try {
-      const h = await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: args.map(String).join('\n') })
-      if (h.ok) return JSON.parse(h.text) as Rep
+      const r = await demander($, args)
+      P.finAction = await $.clock.now()
+      if (r) return r
     } catch { /* serveur tombé : repli sur un processus, puis relance */ }
-    P.port = 0
+    P.port = 0; P.tenue = false
+    // un geste peut-être déjà fait ne se refait pas à l'aveugle
+    if (GESTES.has(String(action[0]))) throw new Error('le pilote a redémarré pendant ce geste : regarde l’écran avant de le refaire.')
   }
   if (!P.serveurLance) void demarrerServeur($).catch(() => {})
   const r = await $.process.run([P.exe, ...args.map(String)], { timeoutMs })
@@ -162,6 +233,7 @@ async function exe($: $, args: (string | number)[], timeoutMs = 30000): Promise<
 // le personnage file vers la cible en même temps que l'action part : on ne l'attend jamais
 async function viser($: $, args: (string | number)[]) {
   if (P.enLot) return
+  if (P.bulle.texte && P.derniereAction - P.bulle.t < 6000) void signaler($, P.bulle.texte)
   const k = String(args[0]), t = P.derniereAction, n = (i: number) => Number(args[i])
   if (k === 'clic' || k === 'bouger' || k === 'molette') { P.vise = { t, x: n(1), y: n(2), k, x2: -1, y2: -1 } }
   else if (k === 'glisser') { P.vise = { t, x: n(1), y: n(2), k, x2: n(3), y2: n(4) } }
@@ -187,7 +259,7 @@ async function lancerOverlay($: $) {
   await ecrireMaintenant($)
   // l'enfant vit tant que le module est chargé (un rechargement le relance)
   void (async () => {
-    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/voix`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
+    try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/repliques.txt`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
     catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
   })()
 }
@@ -199,10 +271,17 @@ function etatTexte() {
 
 async function ecrireMaintenant($: $) {
   if (!P.overlay) return
-  const t = await $.clock.now()
+  const t = await $.clock.now(), moi = P.conv || String(P.port)
+  const tenue = P.tenue && (P.taches > 0 || P.outils > 0 || t - P.finAction < 20000)
+  // un seul affichage pour toutes les conversations : celle qui a la souris est seule à l'écrire
+  if (!tenue) {
+    const la = String(await $.fs.read(P.overlay).catch(() => ''))
+    const q = /^QUI (\S+) ([12])$/m.exec(la), vie = Number(/^VIE (\d+)/m.exec(la)?.[1] ?? 0)
+    if (q && q[1] !== moi && t - vie < 45000) return
+  }
   const pilote = P.agentsPilote.size > 0 && t - P.derniereAction < 180000
   const lignes = [
-    `VIE ${t}`, `ACTIF ${P.derniereAction}`, `PILOTE ${pilote ? 1 : 0}`, `ETAT ${etatTexte()}`,
+    `VIE ${t}`, `QUI ${moi} ${tenue ? (P.taches ? 2 : 1) : 0}`, `ACTIF ${P.derniereAction}`, `PILOTE ${pilote ? 1 : 0}`, `ETAT ${etatTexte()}`,
     `OPT ${P.avecChat ? 1 : 0} ${P.avecCadre ? 1 : 0}`,
     `TRAVAIL ${P.tourPrincipal || P.agents.size > 0 ? 1 : 0} ${P.finMs}`,
     `VISE ${P.vise.t} ${P.vise.x} ${P.vise.y} ${P.vise.k || '-'} ${P.vise.x2} ${P.vise.y2}`,
@@ -291,17 +370,23 @@ function arreter($: $, pourquoi: string) {
   $.ui.toast(`pilote arrêté : ${pourquoi}. /pilote on pour reprendre.`)
 }
 
-// Échap pendant qu'il agit : overlay.exe écrit l'heure dans stop.txt (vraie touche seulement, pas celles du pilote)
+// Échap pendant qu'il agit : l'heure est écrite dans stop.txt. Il ne nous concerne que si on avait la souris (ou si on l'attendait) à cet instant.
 async function stoppeParEchap($: $) {
-  if (!P.overlay) return false
-  try { const ts = Number(String(await $.fs.read(P.overlay.replace(/overlay\.txt$/, 'stop.txt'))).trim()); return ts > P.debutTour } catch { return false }
+  if (P.stoppe) return true
+  if (!P.overlay || !P.tenueDepuis) return false
+  try {
+    const ts = Number(String(await $.fs.read(P.overlay.replace(/overlay\.txt$/, 'stop.txt'))).trim())
+    P.stoppe = ts > P.debutTour && ts >= P.tenueDepuis && ts <= P.finAction + 25000
+  } catch { /* jamais servi */ }
+  return P.stoppe
 }
 
 // plafond : après le geste, attend que l'écran ait fini de bouger, au plus ce temps-là (au lieu d'une pause fixe)
 async function agir($: $, args: (string | number)[], plafond: number | string = 0) {
   if (!P.actif) throw new Error('pilote est arrêté par l’utilisateur (/pilote on pour reprendre). N’agis plus, préviens-le.')
-  if (await stoppeParEchap($)) throw new Error('L’utilisateur a appuyé sur Échap : il veut que tu ARRÊTES. N’agis plus, dis-lui juste en une phrase que tu as arrêté.')
-  const r = await exe($, plafond ? ['calme', plafond, ...args] : args)
+  if (await stoppeParEchap($)) throw new Error(ECHAP)
+  let r = await exe($, plafond ? ['calme', plafond, ...args] : args)
+  for (let i = 0; r.occupe && i < 3; i++) { await prendreTour($); r = await exe($, plafond ? ['calme', plafond, ...args] : args) }
   if (r.urgence && r.ok === false) { arreter($, 'souris dans le coin haut-gauche'); throw new Error('ARRÊT D’URGENCE demandé par l’utilisateur. N’agis plus, préviens-le.') }
   if (!r.ok) throw new Error(r.erreur ?? 'action impossible')
   if (r.urgence) arreter($, 'souris dans le coin haut-gauche')
@@ -367,6 +452,7 @@ const ouTrouve = (r: Rep) => r.ou === 'titre' ? 'titre de fenêtre' : r.ou === '
 async function attendreQue($: $, quoi: string, maxMs: number, absent = false) {
   const r = await exe($, ['attendre-que', b64(quoi), Math.round(maxMs), absent ? 1 : 0, 'auto'], maxMs + 20000)
   if (!r.ok) throw new Error(r.erreur ?? 'attente impossible')
+  if (r.stop || await stoppeParEchap($)) throw new Error(ECHAP)
   const s = Math.round(maxMs / 100) / 10
   if (r.expire) throw new Error(absent ? `« ${quoi} » est toujours là après ${s} s` : `« ${quoi} » n’est pas apparu en ${s} s (fenêtre : « ${r.titre ?? ''} »)`)
   return absent ? `« ${quoi} » a disparu (${r.ms} ms).` : `« ${quoi} » trouvé (${ouTrouve(r)}, ${r.ms} ms).`
@@ -507,6 +593,7 @@ export const register: Register = on => {
     const r = await next(e)
     const home = ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replace(/\\/g, '/')
     P.dossier = `${home}/.claude/pilote`
+    P.conv = ((await $.env.get('HEY_CLAUDE_FENETRE')) ?? '').replace(/\D/g, '')
     const cs = await Promise.all(SOURCES.map(n => $.fs.stat(`${$.plugin.root}/hooks/${n}`)))
     P.exe = `${P.dossier}/pilote-${cs.reduce((a, x) => a + x.size, 0)}-${Math.round(Math.max(...cs.map(x => x.mtimeMs)))}.exe`
     P.actif = ((await $.store.get('actif')) as boolean | undefined) ?? true
@@ -652,7 +739,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const r = await next(e)
     if (e.agentId) { P.agents.add(e.agentId); if (!P.agentsDepuis.has(e.agentId)) P.agentsDepuis.set(e.agentId, await $.clock.now()) }
-    else { P.etat = 'réfléchit…'; P.tourPrincipal = true; P.debutTour = await $.clock.now() }
+    else { P.etat = 'réfléchit…'; P.tourPrincipal = true; P.debutTour = await $.clock.now(); P.stoppe = false; P.gesteDit = '' }
     ecrireOverlay($)
     return r
   })
@@ -661,7 +748,11 @@ export const register: Register = on => {
     const r = await next(e)
     const id = (e as { agentId?: string }).agentId
     if (id) { P.agents.delete(id); P.agentsPilote.delete(id); P.agentsDepuis.delete(id) }
-    else { P.etat = e.reason === 'aborted' ? 'interrompu · à toi' : 'a fini · à toi'; P.tourPrincipal = false }
+    else {
+      P.etat = e.reason === 'aborted' ? 'interrompu · à toi' : 'a fini · à toi'; P.tourPrincipal = false
+      if (e.reason === 'aborted' && P.outils) P.stoppe = true   // arrêté au milieu d'une tâche : elle ne continue pas toute seule
+    }
+    if (!P.outils || P.stoppe) await rendreTour($)              // la souris est libre pour les autres
     if (!P.tourPrincipal && P.agents.size === 0) P.finMs = await $.clock.now()
     ecrireOverlay($)
     return r
@@ -691,7 +782,7 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: 'mcp__pilote__faire' }, async ($, e) => {
-    try { return await outil_faire($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
+    return avecSouris($, e, 'faire')
   })
 
   on('tool.call', { tool: 'mcp__pilote__ecran' }, async ($, e) => {
@@ -707,15 +798,15 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: 'mcp__pilote__souris' }, async ($, e) => {
-    try { return await outil_souris($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
+    return avecSouris($, e, 'souris')
   })
 
   on('tool.call', { tool: 'mcp__pilote__clavier' }, async ($, e) => {
-    try { return await outil_clavier($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
+    return avecSouris($, e, 'clavier')
   })
 
   on('tool.call', { tool: 'mcp__pilote__enchainer' }, async ($, e) => {
-    try { return await outil_enchainer($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
+    return avecSouris($, e, 'enchainer')
   })
 }
 
@@ -963,7 +1054,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
   await serveurPret($)
   note($, chaine(e.note) || court(but, 64))
   const t0 = await $.clock.now()
-  const id = `faire-${t0}`, image = `${P.dossier}/faire-${P.port}.jpg`
+  const id = `faire-${t0}`, image = `${P.dossier}/faire-${P.conv ? `c${P.conv}` : P.port}.jpg`
   const J: string[] = [], engages: { nom: string; lignes: Set<string> }[] = []
   let fin = '', reussi = false, consigne = '', gestes = 0, tours = 0, chefs = 0, sans = 0, illisibles = 0, dit_ = 0, sansEffet = false
   let zone: [number, number, number, number] | undefined
@@ -979,6 +1070,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
     for (let essai = 0; ; essai++) {
       const r = await compte('penser', () => exe($, ['penser', fil, modele, effort, b64(regle), b64(texte), image, 60000], 90000), modele)
       if (r.ok) { dit_ += r.sortie ?? 0; return r.texte ?? '' }
+      if (await stoppeParEchap($)) throw new Error(ECHAP)
       if (essai) throw new Error(r.erreur ?? 'le modèle ne répond pas')
     }
   }
@@ -1060,6 +1152,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
         if (await stoppeParEchap($)) { resume(); return -1 }
         const s = i ? await sous(q) : q.s
         if (s.type !== q.s.type || (clavier && s.nom !== q.s.nom) || !s.rect || s.rect.some((v, k) => Math.abs(v - q.s.rect![k]!) > 8)) { q.etat = 2; await montrer(); resume(); const faux = await relire(); J.push(`arrêté avant « ${nom(q)} » : la page a bougé${faux.length ? ` ; à corriger : ${faux.join(' ; ')}` : ''}`); return -1 }
+        void signaler($, q.mot === 'clic' ? phraseSouris('clic', nom(q)) : q.mot === 'choisir' ? `Je choisis « ${court(q.voulu, 30)} » dans « ${nom(q)} »` : `J’écris « ${q.s.secret ? '••••' : court(q.voulu, 40)} » dans « ${nom(q)} »`)
         const engage = !champ(q.s) && !(clavier && i < pas.length - 1), entree = /\\n\s*$/.test(q.txt)
         if (!engage) {
           if (q.mot === 'choisir' || (q.mot !== 'clic' && q.s.type === 'liste')) { await choisir(q.p, q.voulu); faitsNoms.push(`${nom(q)} = ${court(q.voulu, 30)}`) }
@@ -1100,7 +1193,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
   try {
     while (!fin) {
       if (tours++ >= MODES.limiteTours || (await $.clock.now()) - t0 > MODES.limiteMs) { fin = 'trop long : je m’arrête là'; break }
-      if (await stoppeParEchap($)) { fin = 'l’utilisateur a appuyé sur Échap : il veut que tu ARRÊTES. N’agis plus, dis-lui juste en une phrase que tu as arrêté.'; break }
+      if (await stoppeParEchap($)) { fin = ECHAP; break }
       const v = await compte('voir', () => exe($, ['capture', image, LARGE, 0, 0, ...(zone ?? [])]))
       if (!v.ok) throw new Error(v.erreur ?? 'capture impossible')
       c = { ox: v.ox!, oy: v.oy!, echelle: v.echelle!, iw: v.iw!, ih: v.ih! }

@@ -60,8 +60,10 @@ fs.writeFileSync(etat, t.replace(/export const VERSION = '[^']*'/, `export const
 const mots = lire(path.join(os.homedir(), '.hey-claude-mots-prives.txt')).split(/\r?\n/).filter(Boolean)
 if (!mots.length) throw new Error('~/.hey-claude-mots-prives.txt est vide')
 const INTERDIT = new RegExp([...mots, 'Users[\\\\/]+(?!Public)\\w+[\\\\/]', '\\bsk-[\\w-]{20,}', 'AIza[\\w-]{20,}', 'ghp_\\w{20,}'].join('|'), 'i')
+// seule exception : l'adresse du relais, déjà publique dans rust/src/distant.rs (Mini y prend sa voix)
+const PUBLIC = 'https://hey-claude-relais-production.up.railway.app'
 const fautes = []
-const parcourir = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) parcourir(p); else if (!/\.wav$/.test(p)) lire(p).split('\n').forEach((l, i) => { if (INTERDIT.test(l)) fautes.push(`${p}:${i + 1} ${l.trim().slice(0, 140)}`) }) } }
+const parcourir = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) parcourir(p); else if (!/\.wav$/.test(p)) lire(p).split('\n').forEach((l, i) => { if (INTERDIT.test(l.replaceAll(PUBLIC, ''))) fautes.push(`${p}:${i + 1} ${l.trim().slice(0, 140)}`) }) } }
 parcourir(dossier)
 if (fautes.length) throw new Error('infos personnelles dans la copie à publier :\n' + fautes.join('\n'))
 console.log('copie publiée nettoyée')

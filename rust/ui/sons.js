@@ -56,6 +56,7 @@ const LOGO = (() => {
     dessiner(cx, cv.width, lissage, rot + (1 - ouverture) * -2, ressort * respire * ouverture ** .5, '#E2683C')
     const eclat = etat === 'parole' ? .3 + ampGlobal * .9 : etat === 'reflexion' ? .35 + .2 * Math.sin(t * 4) : .14
     document.documentElement.style.setProperty('--eclat', eclat.toFixed(3))
+    if (window.derouler) derouler(dt)
     if (window.placerSoleil) placerSoleil(now)
     // barre cachée : l'animation s'arrête (0 % de processeur au repos), elle repart à l'ouverture
     if (!document.body.classList.contains('ouvert') && now - fermeA > 600) { enPause = true; return }

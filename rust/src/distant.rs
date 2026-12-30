@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-const RELAIS: &str = "https://hey-claude-relais-production.up.railway.app";
+pub const RELAIS: &str = "https://hey-claude-relais-production.up.railway.app";
 const KS: [&str; 12] = ["debut", "texte", "outil", "bloc", "erreur", "fin", "statut", "image", "pensee", "fichier", "file", "pris"];
 
 #[derive(Default)]
@@ -181,8 +181,8 @@ fn ordre(m: Value) {
     let cmd = m["cmd"].as_str().unwrap_or("");
     match cmd {
         "demander" => demander_mobile(&m),
-        "arreter" => crate::moteur::arreter_tout(),
-        "nouvelle" => crate::moteur::nouvelle(),
+        "arreter" => crate::moteur::arreter_conv(None),
+        "nouvelle" => crate::moteur::nouvelle(None),
         "veille" => noter("distant : Shadow a pris le relais, veille"),
         "reveil" => noter("distant : Shadow parti, réveil"),
         "demarrer-shadow" => {
@@ -216,11 +216,10 @@ fn ordre(m: Value) {
             u["k"] = json!("usage");
             let _ = poster(&[u]);
         }
-        // applis du téléphone (Small Talk…) : Claude sans outil, voix, copie des progrès (ia.rs)
+        // applis du téléphone (Small Talk…) : Claude sans outil, copie des progrès (ia.rs)
         "ia" => crate::ia::repondre(m),
         "ia-pret" => crate::ia::preparer(),
         "ia-stop" => crate::ia::annuler(m["id"].as_str().unwrap_or("")),
-        "dire" => crate::ia::dire(&m),
         "garder" => crate::ia::garder(&m),
         "rendre" => crate::ia::rendre(&m),
         "maj" => {
@@ -267,7 +266,7 @@ fn demander_mobile(m: &Value) {
 }
 
 fn envoyer_conversation(cle: &str) {
-    let mut c = crate::moteur::reprendre_conversation(cle, 2);
+    let mut c = crate::moteur::reprendre_conversation(None, cle, 2);
     if c.is_null() {
         let _ = poster(&[json!({ "k": "conv", "erreur": "Conversation introuvable." })]);
         return;
@@ -642,13 +641,18 @@ pub fn diffuser(m: &Value) {
         });
         return;
     }
-    if !KS.contains(&k) || m["direct"] == true {
+    // le téléphone n'affiche qu'une conversation : celle qu'il suit
+    if !KS.contains(&k) || m["direct"] == true || m["conv"].as_u64().is_some_and(|c| c != crate::moteur::TEL.load(std::sync::atomic::Ordering::SeqCst)) {
         return;
     }
     let mut x = m.clone();
     if let Some(o) = x.as_object_mut() {
-        o.remove("dire");
-        o.remove("fichier");
+        for c in ["dire", "fichier", "conv", "entree", "id", "nom"] {
+            o.remove(c);
+        }
+        if o.remove("telephone").is_some_and(|t| t == true) {
+            o.insert("nouvelle".into(), json!(true));
+        }
     }
     d.file.push(x);
     match k {
