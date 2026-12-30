@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Hey Claude</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost http://film.localhost; media-src 'self' data: blob: http://film.localhost; connect-src 'self' ipc: http://ipc.localhost http://film.localhost">
 <link rel="stylesheet" href="barre.css">
 <script src="pont.js"></script>
 </head>
@@ -41,8 +41,8 @@
 
   <!-- plein écran, à droite : ce que Claude voit et où il en est -->
   <aside id="suivi" aria-label="Suivi">
-    <figure id="vue" hidden><div class="ecran grand"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div></div><figcaption></figcaption></figure>
-    <div id="bobine" hidden></div>
+    <figure id="vue" hidden><div class="ecran grand"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div></div><figcaption></figcaption></figure>
+    <div id="bobine" class="bobine" hidden></div>
     <section id="avance" class="bulle" hidden>
       <div><h2></h2><div class="corps"></div></div>
       <div><p class="titre-journal"><span></span><button type="button" class="lien" data-action="direct" hidden>Revenir au direct</button></p><div class="journal"></div></div>
@@ -61,6 +61,7 @@
       <div class="reglage"><label for="r-voix"><b>Claude parle</b><span>Il lit ses réponses à voix haute.</span></label><input type="checkbox" class="bascule" id="r-voix"></div>
       <div id="liste-voix" role="radiogroup" aria-label="Voix de Claude"></div>
       <div class="reglage" id="reglage-appel"><label for="r-appel"><b>Répondre à « Hey Claude »</b><span>Dis son nom pour l’ouvrir, sans toucher au clavier. Le micro reste ouvert, rien ne quitte ton PC.</span></label><input type="checkbox" class="bascule" id="r-appel"></div>
+      <div class="reglage"><label for="r-filmer"><b>Filmer les essais</b><span>Quand Claude teste un jeu, un site ou une appli, tu le vois en direct puis en vidéo dans sa réponse. Tout reste sur ton PC.</span></label><input type="checkbox" class="bascule" id="r-filmer"></div>
       <div class="reglage"><label for="r-icone"><b>Icône à l’écran</b><span>Un petit soleil toujours là, presque invisible. Il s’éclaire quand Claude travaille ou t’attend.</span></label><input type="checkbox" class="bascule" id="r-icone"></div>
       <div class="reglage sous" id="reglage-opacite"><label for="r-opacite"><b>Opacité de l’icône</b></label><input type="range" id="r-opacite" min="5" max="100" step="5" value="10"><output for="r-opacite">10 %</output></div>
       <div class="reglage"><label for="r-taches"><b>Barre des tâches discrète</b><span>Elle passe à 20 % quand Claude est en plein écran.</span></label><input type="checkbox" class="bascule" id="r-taches"></div>
@@ -118,6 +119,7 @@
 
 <script src="sons.js"></script>
 <script src="travail.js"></script>
+<script src="film.js"></script>
 <script src="fil.js"></script>
 <script src="fenetres.js"></script>
 <script src="barre.js"></script>

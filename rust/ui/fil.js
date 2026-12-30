@@ -24,7 +24,7 @@ function carteFichier(chemin, etiquette) {
   const nom = c.split(/[\\/]/).filter(Boolean).pop() || c, dossier = c.slice(0, c.length - nom.length).replace(/[\\/]$/, '')
   return `<button type="button" class="fichier" data-fichier="${echapper(c)}" title="Afficher dans l’Explorateur"><b>${echapper(nom)}</b><small>${echapper(dossier)}</small>${etiquette ? `<i>${etiquette}</i>` : ''}</button>`
 }
-const propre = t => String(t || '').replace(/\[\[(?:plan|fait)\s*:[^\]]*\]\]\n?/g, '').replace(/\[\[[^\]]*$/, '').trim()
+const propre = t => String(t || '').replace(/\[\[(?:plan|fait|filme)\s*:[^\]]*\]\]\n?/g, '').replace(/\[\[[^\]]*$/, '').trim()
 // où s'arrêtent les premières phrases d'un long paragraphe (170 caractères au plus, jamais au milieu d'un gras ou d'un lien)
 function debutPhare(t) {
   let fin = 0
@@ -81,7 +81,7 @@ const courant = () => tours[tours.length - 1]
 const duree = s => (s = Math.max(1, Math.round(s))) < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ' ' + String(s % 60).padStart(2, '0') : ''}`
 const action = t => { t = String(t || '').replace(/^↳\s*/, '').replace(/^[^\p{L}\d«"]+/u, '').trim(); return t ? t[0].toUpperCase() + t.slice(1) : '' }
 const nouveauTour = (q, plus = {}) => {
-  const t = { id: ++numero, q, ajouts: [], segs: [], plan: [], fichiers: [], captures: [], travaux: [], etat: 'cours', debut: Date.now(), duree: 0, pensee: '', ...plus }
+  const t = { id: ++numero, q, ajouts: [], segs: [], plan: [], fichiers: [], captures: [], travaux: [], films: [], etat: 'cours', debut: Date.now(), duree: 0, pensee: '', ...plus }
   tours.push(t); choisi = vueChoisie = null; return t
 }
 const texteTour = t => t.segs.map(s => s.t.trim()).filter(Boolean).join('\n\n')
@@ -164,8 +164,8 @@ function reste(t) {
 function construire(t) {
   t.el = el(`<article class="tour"><div class="moi"></div><div class="lui bulle">
     <div class="ici"><i class="place"></i><div class="texte"></div></div><p class="action"></p><div class="suite">${ECRAN}<div class="schema"></div></div>
-    <div class="attend"></div><p class="derriere"></p><div class="fichiers"></div><div class="fin"></div><div class="detail" hidden></div></div></article>`)
-  t.x = Object.fromEntries(['moi', 'lui', 'texte', 'action', 'suite', 'ecran', 'schema', 'attend', 'derriere', 'fichiers', 'fin', 'detail'].map(c => [c, t.el.querySelector('.' + c)]))
+    <div class="films"></div><div class="attend"></div><p class="derriere"></p><div class="fichiers"></div><div class="fin"></div><div class="detail" hidden></div></div></article>`)
+  t.x = Object.fromEntries(['moi', 'lui', 'texte', 'action', 'suite', 'ecran', 'schema', 'films', 'attend', 'derriere', 'fichiers', 'fin', 'detail'].map(c => [c, t.el.querySelector('.' + c)]))
   t.el.addEventListener('click', e => {
     const b = e.target.closest('button, .long'); if (!b) return
     if (b.classList.contains('long')) b.classList.toggle('tout')
@@ -181,13 +181,13 @@ function construire(t) {
 function voirEtapes(t) {
   if (plein() && !enCotes()) { choisi = choisi === t || t === courant() ? null : t; vueChoisie = null; dessinerSuivi(); return }
   const d = t.x.detail; d.hidden = !d.hidden
-  if (!d.hidden) d.innerHTML = filEtapes(t, { tout: true }) + (faits(t).length ? `<div class="journal">${journal(t)}</div>` : '') + (t.pensee.trim() ? `<div class="pensee">${echapper(t.pensee.trim())}</div>` : '')
+  if (!d.hidden) d.innerHTML = filEtapes(t, { tout: true }) + (faits(t).length || t.films.length ? `<div class="journal">${journal(t)}</div>` : '') + (t.pensee.trim() ? `<div class="pensee">${echapper(t.pensee.trim())}</div>` : '')
   const b = t.x.fin.querySelector('[data-etapes]'); if (b) b.textContent = d.hidden ? 'Voir les étapes' : 'Cacher les étapes'
   suivreBas(true)
 }
 // dans le détail d'une réponse, un travail s'ouvre sous sa ligne
 function deplier(ligne, t) {
-  const w = t.travaux.find(x => x.rang === Number(ligne.dataset.travail)), ouvert = ligne.nextElementSibling
+  const w = [...t.travaux, ...t.films].find(x => x.rang === Number(ligne.dataset.travail)), ouvert = ligne.nextElementSibling
   for (const e of ligne.parentElement.querySelectorAll('.ecran')) e.remove()
   for (const e of ligne.parentElement.querySelectorAll('.la')) e.classList.remove('la')
   if (!w || (ouvert && ouvert.classList.contains('ecran'))) return
@@ -202,11 +202,13 @@ function ligneAction(t) {
   return [g || (s && s.actions[s.actions.length - 1]) || '', 0]
 }
 // ce que l'écran montre : ce que tu as choisi, sinon le direct
-const choses = t => [...t.travaux.filter(w => w.genre !== 'ecran'), ...t.captures].sort((a, b) => a.rang - b.rang)
+const choses = t => [...t.travaux.filter(w => w.genre !== 'ecran'), ...t.captures, ...t.films].sort((a, b) => a.rang - b.rang)
 function laChose(t) {
-  if (vueChoisie && (t.captures.includes(vueChoisie) || t.travaux.includes(vueChoisie))) return vueChoisie
+  if (vueChoisie && (t.captures.includes(vueChoisie) || t.travaux.includes(vueChoisie) || t.films.includes(vueChoisie))) return vueChoisie
+  // un essai en cours passe en direct ; la réponse arrivée, c'est son film qu'on veut voir
+  const film = enDirect(t) || (t.etat !== 'cours' && filmsVus(t).pop()); if (film) return film
   if (F.vu && F.vuDe === t) return F.vu
-  const l = choses(t); return l[l.length - 1] || null
+  const l = choses(t).filter(x => x.genre !== 'film'); return l[l.length - 1] || null
 }
 // chaque chose reste au moins 0,6 s à l'écran ; si tout va vite on saute à la dernière, le travail n'attend jamais
 function montrer(chose, t) {
@@ -228,13 +230,14 @@ function dessinerTour(t) {
   x.texte.parentElement.hidden = !dire && !cours
   // petit mode et côte à côte : l'écran et où il en est, dans la bulle ; ce que l'écran nomme déjà ne se répète pas au-dessus
   const la = cours && !(plein() && !enCotes()) ? laChose(t) : null, liste = cours ? filEtapes(t, { court: true }) : ''
-  const [a, depuis] = cours && !(la && !la.src && !F.statut && !F.pense) ? ligneAction(t) : ['', 0]
+  const [a, depuis] = cours && !(la && !la.src && la.genre !== 'film' && !F.statut && !F.pense) ? ligneAction(t) : ['', 0]
   poser(x.action, a ? `<span>${typo(echapper(enBref(a, 110)))}</span>${depuis ? chrono(depuis, 3) : ''}` : ''); x.action.hidden = !a
   // ce qui continue derrière : une commande longue ne bloque plus personne
   const fond = dernier ? F.derriere : []
   poser(x.derriere, fond.length ? `${SOLEIL}<span>${typo(echapper(fond.length > 1 ? `${fond.length} commandes tournent` : enBref(fond[0].t || 'Une commande', 70)))}${cours ? ' en fond' : fond.length > 1 ? ' encore. Je reprends dès qu’elles finissent.' : ' : ça tourne encore. Je reprends dès que c’est fini.'}</span>${chrono(fond[0].depuis, 3)}${cours ? '' : '<button type="button" class="lien" data-stop>Arrêter</button>'}` : ''); x.derriere.hidden = !fond.length
   x.suite.hidden = !(la || liste); x.ecran.hidden = !la; peindreEcran(x.ecran, la, true); poser(x.schema, liste)
-  x.suite.classList.toggle('sans-ecran', !la); x.suite.classList.toggle('sans-liste', !liste)
+  x.suite.classList.toggle('sans-ecran', !la); x.suite.classList.toggle('sans-liste', !liste); x.suite.classList.toggle('large', !!la && la.genre === 'film')
+  dessinerFilms(t, x.films)
   poser(x.attend, t.etat === 'erreur' ? `<div class="rate-bloc" title="${echapper(t.erreur[2] || '')}"><p>${echapper(t.erreur[0])}</p><span>${echapper(t.erreur[1])}</span><button type="button" class="contour" data-refaire>Réessayer</button></div>`
     : q ? `<p>${q.avant ? enLigne(q.avant) + ' ' : ''}<b>${enLigne(q.q)}</b></p>${q.simple ? '<div class="choix"><button type="button" class="noir" data-dire="Oui, vas-y">Oui, vas-y</button><button type="button" class="contour" data-dire="Non">Non</button></div>' : ''}` : '')
   x.attend.hidden = !x.attend._h
@@ -245,6 +248,15 @@ function dessinerTour(t) {
   poser(x.fin, cours ? '' : (t.etat === 'arrete' ? `<span class="lien">${t.echap ? 'Annulé avec Échap' : 'Arrêté'}</span>` : '') + (b ? `<button type="button" class="lien" data-etapes>Voir les étapes</button>${t.duree ? `<span class="temps">${duree(t.duree)}</span>` : ''}` : '') + (dire && t.etat !== 'erreur' ? '<button type="button" class="lien" data-copier>Copier</button>' : ''))
   x.fin.hidden = !x.fin._h
 }
+// la réponse est là : le film de l'essai, dans la bulle
+function dessinerFilms(t, boite) {
+  const l = t.etat === 'cours' ? [] : filmsVus(t), direct = t.etat === 'cours' ? null : enDirect(t)
+  const la = direct || (l.includes(t.filmVu) ? t.filmVu : l[l.length - 1]) || null
+  if (!boite.children.length) boite.append(el('<div></div>'), el('<div class="bobine"></div>'))
+  const [ecran, bobine] = boite.children, cle = l.map(f => f.id).join() + '/' + (la && la.id)
+  boite.hidden = !la; if (la) boite.style.setProperty('--cadre', formeDe(la)); poserFilm(ecran, la); bobine.hidden = l.length < 2
+  if (bobine._cle !== cle) { bobine._cle = cle; bobine.replaceChildren(...(l.length > 1 ? vignettes(l, la, f => { t.filmVu = f; f.neuf = true; dessinerTour(t) }) : [])) }
+}
 document.addEventListener('selectionchange', () => { for (const W of fenetres) for (const t of W.tours) if (t.apres && !selectionDans(t.x.texte)) { t.apres = false; avec(W, () => dessinerTour(t)) } })
 
 // ───────────────── plein écran, à droite : le direct, où il en est, tout ce qu'il a fait ─────────────────
@@ -252,7 +264,7 @@ const dessinerSuivi = () => { avec(active, suivi); dessinerFenetres() }
 const voirDirect = () => { $('#direct').hidden = !(choisi || (corps.classList.contains('occupe') && !enBas())) || corps.classList.contains('petit') || enCotes() }
 function suivi() {
   // on garde à l'écran le dernier suivi utile : la droite ne clignote pas entre deux demandes
-  const a = x => x.captures.length || x.travaux.length || x.plan.length || x.fichiers.length || x.segs.some(s => s.actions.length)
+  const a = x => x.captures.length || x.films.length || x.travaux.length || x.plan.length || x.fichiers.length || x.segs.some(s => s.actions.length)
   const utiles = tours.filter(a), t = choisi || utiles[utiles.length - 1], cotes = enCotes()
   const ici = courant(), pas = ici && ici.etat === 'cours' && seg(ici)
   $('#discret p').textContent = pas && ici.q || 'Je m’en occupe'   // la demande ; le geste en cours, c'est Mini qui le dit
@@ -262,16 +274,18 @@ function suivi() {
   voirDirect()
   if (!t || cotes || !plein()) return
   const vus = choses(t).length ? t : [...tours.slice(0, tours.indexOf(t))].reverse().find(x => choses(x).length) || t
-  const cours = t.etat === 'cours', c = laChose(vus), vif = c && ((cours && !vueChoisie && vus === t) || (!c.src && enRoute(c)))
+  const cours = t.etat === 'cours', c = laChose(vus), film = c && c.genre === 'film', vif = c && !film && ((cours && !vueChoisie && vus === t) || (!c.src && enRoute(c)))
   $('#vue').hidden = !c; peindreEcran($('#vue .ecran'), c, vif)
+  $('#vue figcaption').hidden = film
   if (c) $('#vue figcaption').textContent = vus !== t ? 'À la demande d’avant' : cours && !vueChoisie ? (c.src ? 'Ce que Claude voit' : 'Ce que Claude fait') : cours ? 'Un peu plus tôt' : c.src ? 'Ce que Claude a vu' : 'Ce que Claude a fait'
   // Mini a pris plusieurs images pendant un même travail : on peut toutes les revoir
-  const images = c && c.src && (!cours || vueChoisie) ? (c.w ? c.w.images : vus.captures) : []
+  const images = film && c.fin ? filmsVus(vus) : c && c.src && (!cours || vueChoisie) ? (c.w ? c.w.images : vus.captures) : []
   $('#bobine').hidden = images.length < 2
   const cle = vus.id + '/' + images.length + '/' + images.indexOf(c)
   if ($('#bobine')._cle !== cle) {
     $('#bobine')._cle = cle; $('#bobine').textContent = ''
-    for (const v of images) {
+    if (film) $('#bobine').append(...vignettes(images, c, v => { vueChoisie = v; v.neuf = true; dessinerSuivi() }))
+    else for (const v of images) {
       const b = el('<button type="button" aria-label="Voir cette image"><img alt=""></button>'); b.firstChild.src = v.src; b.classList.toggle('la', v === c)
       b.onclick = () => { vueChoisie = v; dessinerSuivi() }
       $('#bobine').append(b)
@@ -290,7 +304,7 @@ function suivi() {
 }
 $('#avance .journal').addEventListener('click', e => {
   const b = e.target.closest('[data-travail]'), t = e.currentTarget._t; if (!b || !t) return
-  const w = t.travaux.find(x => x.rang === Number(b.dataset.travail)); if (!w) return
+  const w = [...t.travaux, ...t.films].find(x => x.rang === Number(b.dataset.travail)); if (!w) return
   const c = choseDe(w, b.dataset.geste), direct = t.etat === 'cours' && c === F.vu
   vueChoisie = direct || (vueChoisie === c && t.etat === 'cours') ? null : c; dessinerSuivi()
 })

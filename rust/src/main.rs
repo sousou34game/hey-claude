@@ -5,6 +5,7 @@
 mod appel;
 mod distant;
 mod fenetres;
+mod film;
 mod ia;
 mod icone;
 mod installation;
@@ -567,7 +568,7 @@ async fn config() -> Value {
     json!({
         "raccourci": FEN.lock().unwrap().raccourci, "voixActive": conf_bool("voixActive", true), "voix": conf_str("voix"), "liste": liste, "qwenPret": false,
         "appel": conf_bool("appel", false), "appelPossible": ecoute && appel::possible(), "ecoutePossible": ecoute,
-        "icone": conf_bool("icone", false), "iconeOpacite": conf_num("iconeOpacite", 10.0), "taches": conf_bool("taches", true),
+        "icone": conf_bool("icone", false), "iconeOpacite": conf_num("iconeOpacite", 10.0), "taches": conf_bool("taches", true), "filmer": conf_bool("filmer", true),
     })
 }
 #[tauri::command]
@@ -601,7 +602,7 @@ async fn conversation(conv: u64, cle: String) -> Value {
 }
 #[tauri::command]
 async fn ouvrir_capture(f: String) {
-    if moteur::est_capture(&f) {
+    if moteur::est_capture(&f) || film::est_film(&f) {
         let _ = app().opener().open_path(f, None::<&str>);
     }
 }
@@ -740,6 +741,20 @@ fn main() {
             voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
             montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer
         ])
+        // les films des essais, et le direct : http://film.localhost/…
+        .register_asynchronous_uri_scheme_protocol("film", |_, q, rendre| {
+            std::thread::spawn(move || {
+                let plage = q.headers().get("range").and_then(|v| v.to_str().ok());
+                let r = film::servir(q.uri().path(), q.uri().query().unwrap_or(""), plage);
+                let mut b = tauri::http::Response::builder().status(r.code).header("Access-Control-Allow-Origin", "*").header("Access-Control-Expose-Headers", "X-N");
+                for (k, v) in r.tetes {
+                    b = b.header(k, v);
+                }
+                if let Ok(r) = b.body(r.corps) {
+                    rendre.respond(r);
+                }
+            });
+        })
         .setup(|a| {
             let h = a.handle().clone();
             let _ = APP.set(h.clone());
@@ -748,6 +763,7 @@ fn main() {
             }
             noter(format!("démarrage Hey Claude {} (Rust)", env!("CARGO_PKG_VERSION")));
             demarrer_messager(h.clone());
+            film::preparer();
 
             // raccourci global (Ctrl+Espace, sinon celui de secours)
             for r in [conf_str("raccourci"), conf_str("raccourciSecours")] {

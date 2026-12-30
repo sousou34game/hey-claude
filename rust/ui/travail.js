@@ -3,7 +3,7 @@
 
 const GENRES = { Bash: 'commande', PowerShell: 'commande', Write: 'ecrit', Edit: 'modif', MultiEdit: 'modif', NotebookEdit: 'modif', Read: 'lit', Grep: 'cherche', Glob: 'cherche', WebSearch: 'web', WebFetch: 'page', Agent: 'assistant', Task: 'assistant' }
 const MUETS = /^(?:ToolSearch|TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet)$/
-const SIGNES = { commande: '›', ecrit: '+', modif: '±', lit: '≡', cherche: '?', web: '@', page: '@', assistant: '&', pensee: '…', autre: '·' }
+const SIGNES = { commande: '›', ecrit: '+', modif: '±', lit: '≡', cherche: '?', web: '@', page: '@', assistant: '&', pensee: '…', autre: '·', film: '●' }
 const genreDe = nom => GENRES[nom] || (/^mcp__pilote__/.test(nom) ? 'ecran' : 'autre')
 const nomFichier = p => String(p || '').split(/[\\/]/).filter(Boolean).pop() || ''
 const extension = p => (nomFichier(p).match(/\.(\w+)$/) || ['', ''])[1].toLowerCase()
@@ -56,6 +56,7 @@ function titreDe(w) {
     case 'page': return e.url ? `Lit ${site(e.url)}` : 'Lit une page internet'
     case 'assistant': return e.description ? `Un assistant : ${e.description}` : 'Confie le travail à un assistant'
     case 'pensee': return 'Réfléchit'
+    case 'film': return w.fin ? `Vidéo de l’essai : ${w.titre}` : `Essai en direct : ${w.titre}`
     case 'ecran': return (!w.fin && w.gestes && w.gestes.length && w.gestes[w.gestes.length - 1].t) || w.titre || 'Regarde l’écran'
   }
   return /TaskOutput|BashOutput/.test(w.nom) ? 'Attend la fin d’une commande' : w.titre || 'Se sert d’un outil'
@@ -138,14 +139,15 @@ function corpsDe(w, vif) {
 }
 
 // ───────── l'écran : une image, ou un travail ─────────
-const ECRAN = '<div class="ecran"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div></div>'
+const ECRAN = '<div class="ecran"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div></div>'
 const chrono = (t, mini = 0) => `<time data-depuis="${t}"${mini ? ` data-mini="${mini}"` : ''}></time>`
 const TAILLES = new ResizeObserver(l => { for (const { target: f } of l) { if (f._bas) f.scrollTop = f.scrollHeight; f.classList.toggle('monte', f.scrollTop > 4) } })
 function peindreEcran(boite, chose, vif) {
-  const [img, p] = boite.children, image = chose && chose.src
+  const [img, p, cine] = boite.children, image = chose && chose.src, film = chose && chose.genre === 'film' ? chose : null
   const change = boite._chose !== chose
-  boite._chose = chose; img.hidden = !image; p.hidden = !chose || !!image; boite.classList.toggle('vif', !!vif && !!chose && !image && !chose.fin); boite.classList.toggle('texte-vu', !!chose && !image)
-  if (!chose) return
+  boite._chose = chose; img.hidden = !image; p.hidden = !chose || !!image || !!film; cine.hidden = !film; boite.classList.toggle('vif', !!vif && !!chose && !image && !chose.fin); boite.classList.toggle('texte-vu', !!chose && !image && !film); boite.classList.toggle('en-film', !!film)
+  poserFilm(cine, film)
+  if (!chose || film) return
   if (image) { if (img._src !== image) { img._src = image; img.src = image } img.dataset.capture = chose.fichier || ''; return }
   lireEntree(chose)
   const [tete, haut, flot] = p.children, c = corpsDe(chose, vif && !chose.fin), n = compte(chose)
@@ -175,9 +177,9 @@ window.derouler = dt => { for (const f of document.querySelectorAll('.vif .flot'
 // ───────── le journal : tout ce qu'il a fait, une ligne chacun ─────────
 const faits = t => t.travaux.filter(w => w.genre !== 'ecran' || w.images.length || !w.fin)
 function journal(t, la) {
-  return faits(t).map(w => {
-    const n = compte(w), i = w.images[w.images.length - 1], vit = enRoute(w) && (t.etat === 'cours' || w.derriere)
-    return `<button type="button" class="ligne${vit ? ' vit' : ''}${w.erreur ? ' rate' : ''}${w.sous ? ' sous' : ''}${w === la || (la && w.images.includes(la)) ? ' la' : ''}" data-travail="${w.rang}"><i>${i ? `<img src="${echapper(i.src)}" alt="">` : SIGNES[w.genre] || '·'}</i><span>${typo(echapper(titreDe(w)))}</span><small>${w.erreur ? '<em class="mal">raté</em>' : vit ? chrono(w.depuis || w.debut, 1) : n ? `<em class="plus">+${n.plus}</em>${n.moins ? `<em class="moins">−${n.moins}</em>` : ''}` : w.fin - w.debut > 1500 ? duree((w.fin - w.debut) / 1000) : ''}</small></button>` + (w.gestes || []).map((g, i) => `<button type="button" class="ligne geste" data-travail="${w.rang}" data-geste="${i}"><i></i><span>${typo(echapper(g.t))}</span></button>`).join('')
+  return [...faits(t), ...t.films].sort((a, b) => a.rang - b.rang).map(w => {
+    const n = compte(w), i = w.affiche ? { src: w.affiche } : w.images[w.images.length - 1], vit = enRoute(w) && (t.etat === 'cours' || w.derriere)
+    return `<button type="button" class="ligne${vit ? ' vit' : ''}${w.erreur ? ' rate' : ''}${w.sous ? ' sous' : ''}${w === la || (la && w.images.includes(la)) ? ' la' : ''}" data-travail="${w.rang}"><i>${i ? `<img src="${echapper(i.src)}" alt="">` : SIGNES[w.genre] || '·'}</i><span>${typo(echapper(titreDe(w)))}</span><small>${w.duree ? minutes(w.duree) : w.erreur ? '<em class="mal">raté</em>' : vit ? chrono(w.depuis || w.debut, 1) : n ? `<em class="plus">+${n.plus}</em>${n.moins ? `<em class="moins">−${n.moins}</em>` : ''}` : w.fin - w.debut > 1500 ? duree((w.fin - w.debut) / 1000) : ''}</small></button>` + (w.genre === 'film' ? [] : w.gestes || []).map((g, i) => `<button type="button" class="ligne geste" data-travail="${w.rang}" data-geste="${i}"><i></i><span>${typo(echapper(g.t))}</span></button>`).join('')
   }).join('')
 }
 // un geste de Mini montre l'image prise juste après lui

@@ -1,5 +1,5 @@
 {
   "name": "pilote",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Donne à Claude le contrôle du PC Windows : capture d'écran, souris, clavier, en boucle. Arrêt : touche Échap pendant qu'il agit."
 }

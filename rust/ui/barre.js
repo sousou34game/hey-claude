@@ -24,6 +24,7 @@ const chercherTravail = id => { for (let i = tours.length - 1; i >= 0 && id; i--
 const penser = (t, oui) => { const w = t.travaux[t.travaux.length - 1]; if (!oui) F.pense = 0; if (w && w.genre === 'pensee' && !w.fin && !oui) w.fin = Date.now(); return w && w.genre === 'pensee' && !w.fin ? w : null }
 
 function recevoir(m) {
+  if (m.k === 'film') return recevoirFilm(m)
   // on vient d'arrêter : ce qui arrive encore de l'ancienne réponse ne compte plus
   if (F.finsAttendues) { if (m.k === 'fin' && m.arrete) { F.finsAttendues--; return } if (m.k !== 'debut') return; F.finsAttendues = 0 }
   let t = courant(); F.signe = Date.now()
@@ -122,8 +123,11 @@ function finir(t, arrete, echap) {
   if (!arrete) { SONS.reponse(); parlerLaSuite(true) }
   if (F !== active) F.nouveau = !arrete; else if (!VOIX.enCours()) LOGO.etat('repos')
   if (!t.q) return
+  F.garde = enregistrer(t, !!t.suite)
+}
+function enregistrer(t, remplace) {
   const l = etapes(t).map(x => ({ t: nomEtape(x), d: x.actions, g: x.gestes, s: Math.round((x.fin - x.debut) / 1000), p: x.p }))
-  F.garde = B.memoriser({ conv: F.id, remplace: !!t.suite, q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
+  return B.memoriser({ conv: F.id, remplace, films: filmsVus(t).slice(-12).map(f => ({ f: f.fichier, m: f.moments })), q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
 }
 function mettreOccupe(v) {
   occupe = v
@@ -291,7 +295,8 @@ async function ouvrirConversation(cle, cote) {
       segs.push({ t: e.fin || (segs.length ? String(e.r).split(/\n\n/).slice(segs.length).join('\n\n') || e.r : e.r) || '', actions: [], debut: 0, fin: 0, p: -1 })
       const captures = (e.captures || []).map(x => ({ ...x, rang: ++ordre })), travaux = (e.travaux || []).map(g => reprendre(g, captures))
       for (const w of travaux) for (const x of w.images) { x.w = w; x.rang = ++ordre }
-      nouveauTour(q, { ajouts, segs, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
+      const t = nouveauTour(q, { ajouts, segs, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
+      for (const m of e.films || []) { const f = unFilm(t, m); terminer(f, m); f.moments = m.moments || []; t.films.push(f) }
     }
   })
   saisie.value = ''; montrerVue(null); redessinerTout(); majEnvoyer(); saisie.focus()
@@ -374,6 +379,7 @@ function peindreReglages(c) {
   lier('#r-appel', !!c.appel, v => regler('appel', v)); $('#reglage-appel').hidden = c.appelPossible === false
   lier('#r-icone', !!c.icone, v => { regler('icone', v); $('#reglage-opacite').hidden = !v }); $('#reglage-opacite').hidden = !c.icone
   lier('#r-taches', c.taches !== false, v => regler('taches', v))
+  lier('#r-filmer', c.filmer !== false, v => regler('filmer', v))
   const o = $('#r-opacite'); o.value = c.iconeOpacite || 10; $('#reglage-opacite output').textContent = o.value + ' %'
   o.oninput = () => { $('#reglage-opacite output').textContent = o.value + ' %'; regler('iconeOpacite', Number(o.value)) }
 }

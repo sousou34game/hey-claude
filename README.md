@@ -7,6 +7,7 @@ Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres pr
 - **Ctrl + Espace** : une petite barre apparaît en bas de l'écran. Écris, ou clique sur « Parler ».
 - **Plein écran** : tout le reste devient flou, la conversation est à gauche, et à droite tu vois ce que Claude regarde, où il en est et les fichiers qu'il a créés.
 - **Tout ce qu'il fait, en direct** : les commandes qu'il lance et ce qu'elles répondent, le code qui s'écrit, les recherches. Chaque ligne se rouvre d'un clic, même après.
+- **Ses essais en vidéo** : quand Claude teste un jeu, un mod, un site ou une appli, tu regardes l'essai en direct, puis le film dans sa réponse, avec les touches, les clics et ce qu'il en disait. Les temps morts sont coupés. Rien ne quitte ton PC, et ça se coupe dans les réglages.
 - **Plusieurs conversations en même temps** (Ctrl + T, quatre au plus) : côte à côte en plein écran, en onglets sinon. Chacune a son Claude et avance de son côté.
 - **Uniquement à la voix, si tu veux** : dis « Hey Claude » (à activer dans les réglages), parle normalement, Claude répond **à voix haute** avec une voix naturelle (le son est fabriqué par le serveur de Hey Claude : le texte lu y passe, il n’y est pas enregistré). Tu peux lui couper la parole.
 - Quand Claude utilise la souris, la barre se fait toute petite et **Mini**, un petit soleil, montre où il clique et dit ce qu'il fait. Une seule conversation tient la souris à la fois, et **Échap arrête tout**.

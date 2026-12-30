@@ -7,6 +7,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -140,6 +141,7 @@ impl Balises {
                 (!l.is_empty()).then(|| json!({ "k": "plan", "l": l }))
             }
             "fait" => reste.trim().parse::<u32>().ok().map(|n| json!({ "k": "coche", "n": n })),
+            "filme" => Some(json!({ "k": "filme", "t": reste.trim() })),
             _ => None,
         }
     }
@@ -186,6 +188,16 @@ impl Balises {
         self.debut_ligne = false;
         let t = std::mem::take(&mut self.attente);
         (!t.is_empty()).then(|| json!({ "k": "texte", "t": t }))
+    }
+}
+/// ce que les repères deviennent : pour la page, sauf « filme », qui est pour la caméra
+fn rendre(conv: u64, l: impl IntoIterator<Item = Value>) {
+    for v in l {
+        if v["k"] == "filme" {
+            crate::film::vouloir(conv, v["t"].as_str().unwrap_or(""));
+        } else {
+            dire(conv, v);
+        }
     }
 }
 
@@ -411,6 +423,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
         }
     }
     cmd.args(&args).current_dir(dossier_travail()).env("CLAUDE_BARRE", "1").env("HEY_CLAUDE_FENETRE", c.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::film::preter(&mut cmd);
     let mut enfant = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
@@ -418,6 +431,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
             return false;
         }
     };
+    crate::film::naissance(c, enfant.as_raw_handle());
     e.n_moteur += 1;
     let id = e.n_moteur;
     let erreurs = Arc::new(Mutex::new(String::new()));
@@ -597,6 +611,7 @@ fn garder_en_vie() {
         let (visible, t) = (VISIBLE.load(Ordering::SeqCst), maintenant_ms());
         let mut figes = vec![];
         for c in e.convs.iter_mut() {
+            crate::film::actif(c.id, c.occupe, c.moteur.as_ref().is_some_and(|m| !m.taches.is_empty()));
             let Some(m) = c.moteur.as_mut() else { continue };
             if visible {
                 let ids: Vec<String> = m.taches.iter_mut().filter(|x| !x.demandee).map(|x| { x.demandee = true; x.id.clone() }).collect();
@@ -920,6 +935,7 @@ pub fn fermer(conv: u64) {
     let mut e = ETAT.lock().unwrap();
     crate::fenetres::repos(conv);
     tuer_moteur(e.c(conv));
+    crate::film::oublier(conv);
     e.convs.retain(|c| c.id != conv);
     if e.active == conv {
         e.active = e.convs.last().map(|c| c.id).unwrap_or(1);
@@ -1007,6 +1023,7 @@ pub fn demander(entree: Value) {
     m.outils.clear();
     m.a_dire.clear();
     dire_a_claude(m, texte);
+    crate::film::demande(conv);
     c.occupe = true;
     c.fin_recue = false;
     c.balises = Balises::default();
@@ -1044,7 +1061,8 @@ fn fin_tour(e: &mut Conv, code: i32) {
     m.compacte = false;
     m.taches.retain(|t| t.fond);
     e.occupe = false;
-    e.balises.vider().into_iter().for_each(|v| dire(conv, v));
+    crate::film::actif(conv, false, !m.taches.is_empty());
+    rendre(conv, e.balises.vider());
     e.activite = maintenant_ms();
     noter(format!("claude fini code={} session={:?}", code, e.session_id));
     dire(conv, json!({ "k": "fin" }));
@@ -1074,7 +1092,8 @@ fn traiter(e: &mut Etat, conv: u64, j: &Value) {
                 if sous {
                     dire(conv, json!({ "k": "pensee", "t": ev["delta"]["text"] }));
                 } else {
-                    e.c(conv).balises.passer(ev["delta"]["text"].as_str().unwrap_or("")).into_iter().for_each(|v| dire(conv, v));
+                    let l = e.c(conv).balises.passer(ev["delta"]["text"].as_str().unwrap_or(""));
+                    rendre(conv, l);
                 }
             } else if ev["delta"]["type"] == "thinking_delta" {
                 if ev["delta"]["thinking"].as_str().is_some_and(|t| !t.is_empty()) {
@@ -1088,7 +1107,7 @@ fn traiter(e: &mut Etat, conv: u64, j: &Value) {
         } else if ev["type"] == "content_block_start" {
             if !sous {
                 let c = e.c(conv);
-                c.balises.vider().into_iter().for_each(|v| dire(conv, v));
+                rendre(conv, c.balises.vider());
                 c.ecrit.clear();
                 match ev["content_block"]["type"].as_str().unwrap_or("") {
                     "text" => dire(conv, json!({ "k": "bloc" })),
@@ -1429,6 +1448,11 @@ pub fn memoriser(x: Value) {
     let r: String = x["r"].as_str().unwrap_or("").chars().take(20000).collect();
     let ech = c["echanges"].as_array_mut().unwrap();
     let mut n = json!({ "q": q, "r": r, "fichiers": fichiers, "captures": captures, "t": quand });
+    // les films des essais : leur fiche est à côté d'eux
+    let films: Vec<&Value> = x["films"].as_array().into_iter().flatten().filter(|f| f["f"].as_str().is_some_and(crate::film::est_film)).take(12).collect();
+    if !films.is_empty() {
+        n["films"] = json!(films);
+    }
     // ce qui permet de revoir le travail tel qu'il s'est passé : étapes, plan, réponse finale, question en suspens
     for k in ["etapes", "plan"] {
         if let Some(l) = x[k].as_array().filter(|l| !l.is_empty()) {
@@ -1518,6 +1542,11 @@ pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize)
             let debut = caps.len().saturating_sub(max_captures);
             let vignettes: Vec<Value> = caps[debut..].iter().filter_map(|f| image::open(f).ok().map(|img| json!({ "src": vignette(&img), "fichier": f }))).collect();
             let mut m = json!({ "q": x["q"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
+            m["films"] = x["films"].as_array().into_iter().flatten().filter_map(|f| {
+                let mut v = crate::film::relire(f["f"].as_str()?)?;
+                v["moments"] = f["m"].clone();
+                Some(v)
+            }).collect();
             if !telephone && i + 12 >= n {
                 let t = std::fs::read_to_string(travaux_dossier().join(format!("{}.json", x["t"].as_u64().unwrap_or(0)))).unwrap_or_default();
                 m["travaux"] = serde_json::from_str(&t).unwrap_or(json!([]));
@@ -1547,6 +1576,7 @@ mod tests_balises {
         assert_eq!(jouer(&["Voilà.\n[[fait: 1]]\nEnsuite [1] et [[note]] fin"]), "Voilà.\n<coche1>Ensuite [1] et [[note]] fin");
         assert_eq!(jouer(&["un tableau [", "0] puis ["]), "un tableau [0] puis [");
         assert_eq!(jouer(&["[[fait: 1]][[fait: 2]] Terminé"]), "<coche1><coche2>Terminé");
+        assert_eq!(jouer(&["Je lance le jeu.\n[[filme: Counter", "-Strike 2]]\nLes bots arrivent."]), "Je lance le jeu.\n<filme0>Les bots arrivent.");
     }
 }
 #[cfg(test)]
