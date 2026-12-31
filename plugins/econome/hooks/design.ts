@@ -3,7 +3,9 @@
 
 // ce que l'extension ajoute autour du message (fichier ouvert, sélection…) n'est pas ce que l'utilisateur a écrit
 export function propre(texte: string): string {
-  const t = texte.replace(/^\[Contexte automatique de Hey Claude[^\]]*\]\n[\s\S]*?\n\s*\n/, '').replace(/<(ide_\w+|system-reminder)>[\s\S]*?<\/\1>/g, ' ').trim()
+  const brut = texte.startsWith('[Contexte automatique de Hey Claude') && texte.includes('\n>>>\n\n')
+    ? texte.slice(texte.lastIndexOf('\n>>>\n\n')+6) : texte
+  const t = brut.replace(/^\[Contexte automatique de Hey Claude[^\]]*\]\n[\s\S]*?\n\s*\n/, '').replace(/<(ide_\w+|system-reminder)>[\s\S]*?<\/\1>/g, ' ').trim()
   return t || texte.trim()
 }
 
@@ -11,15 +13,33 @@ const M = (x: string) => new RegExp(`(?<![\\p{L}])(?:${x})(?![\\p{L}])`, 'iu')
 // ces mots suffisent
 const FORT = M('(web ?)?desi[gn]{1,2}s?|maquettes?|nav ?bars?|barre de nav\\p{L}*|hero|landing\\p{L}*|css|tailwind|ui|ux|interfaces?|mise en page|typo(graphie)?s?|polices? d.[ée]criture|div|front ?end|webdesign')
 // ceux-là, seulement avec un avis ou une envie sur l'apparence
-const LIEU = M('sites?|pages?|accueil|header|footer|menus?|boutons?|sections?|cartes?|cards?|formulaires?|applis?|apps?|[ée]crans?|bloc|bandeau|onglets?|popups?|fen[eê]tres?|logos?|ic[oô]nes?')
+const LIEU = M('sites?|pages?|ac+[eu]{2}il|navs?|front|header|footer|menus?|boutons?|sections?|cartes?|cards?|formulaires?|applis?|apps?|[ée]crans?|bloc|bandeau|onglets?|popups?|fen[eê]tres?|logos?|ic[oô]nes?')
 const AVIS = M([
   'beaux?|belles?|moches?|jolie?s?|laids?|styl\\p{L}*|esth[ée]t\\p{L}*|visuel\\p{L}*|couleurs?|anim\\p{L}*|refontes?|refai\\p{L}*|redesi\\p{L}*',
-  'classiques?|banale?s?|moderne\\p{L}*|premium|luxe|[ée]pur[ée]\\p{L}*|centr[ée]\\p{L}*|align[ée]\\p{L}*|travaill[ée]\\p{L}*|soign[ée]\\p{L}*|innovant\\p{L}*',
+  'classiques?|banale?s?|moderne\\p{L}*|premium|luxe|[ée]pur[ée]\\p{L}*|centr[ée]\\p{L}*|align[ée]\\p{L}*|travaillée?s?|(?:plus|tr[eè]s|assez|pas|bien|mal|trop|moins|mieux) travaille[er]?s?|soign[ée]\\p{L}*|innovant\\p{L}*',
   'pas ouf|(fait|fais|trop) (.{0,14}[^\\p{L}])?ia|rendu|apparence|look',
 ].join('|'))
+// « change le texte du lien », « corrige la faute dans le menu » : un mot à changer, pas un dessin (tout le CSS de la page était lu pour ça)
+const CONTENU = M("(?:chang|remplac|corrig|modifi|renomm|enl[èe]v|supprim|retir)\\p{L}*\\s+(?:\\S+\\s+){0,3}?(?:textes?|mots?|phrases?|orthographe|fautes?|libell[ée]s?|num[ée]ros?|prix|horaires?|adresses?|e-?mails?|liens?)")
+const DESSIN = M('desi[gn]{1,2}s?|maquettes?|css|tailwind|ui|ux|mise en page|typo\\p{L}*|polices?|tailles?|plus (?:grand|gros|petit|gras)\\p{L}*')
+const TECHNIQUE = M('calcul\\p{L}*|requ[eê]tes?|tests?|test[ée]r?|analyse[rs]?|d[ée]pendances?|imports?|exports?|constantes?|fonctions?|donn[ée]es|erreurs?|total|vaut|renvoie|sql|http|api|json|compil\\p{L}*|types?|valeurs?')
+const retouche = (t: string) => CONTENU.test(t) && !AVIS.test(t) && !DESSIN.test(t)
 export function demandeDesign(texte: string): boolean {
+  // « par exemple un site, il doit refaire la nav… » illustre une idée : ce qui suit l'exemple ne compte pas
+  const t = propre(texte).replace(/[’`]/g, "'").replace(/(\S+\s+){3}\S*?\b(par\s+)?(exemple|imaginons|admettons)\b[\s\S]*$/i, m => m.split(/\b(?:par\s+)?(?:exemple|imaginons|admettons)\b/i)[0]!)
+  if (/^(?:c[' ]?est quoi|qu[' ]?est.ce que|que (?:signifie|fait)|(?:quelle est la )?d[ée]finition|explique[- ]moi|à quoi sert)\b/i.test(t) && t.length<150 && !/\b(?:cr[ée]e|change|refais|modifie|ajoute|corrige)\b/i.test(t)) return false
+  // Un nom de module cité pour une opération technique ne demande pas à
+  // lui seul une inspection visuelle. Garder les termes visuels hors du chemin.
+  const visuel=TECHNIQUE.test(t) && !AVIS.test(t)
+    ? t.replace(/(?:^|[\s("'«\x60])(?:[\p{L}\d_.-]+[\\/])*[\p{L}\d_.-]+\.(?:[cm]?[jt]sx?|py|rs|go|java|json|sql)\b/giu,' ')
+    : t
+  return !retouche(t) && (FORT.test(visuel) || (LIEU.test(visuel) && AVIS.test(visuel)))
+}
+// « corrige », « ça passe dessous », « ça marche plus » : une réparation. Toute la méthode de design n'y a rien à faire
+const REPARE = M("corrig\\p{L}*|r[ée]par\\p{L}*|bugs?|bugg?u?[ée]e?s?|probl[èe]mes?|(marche|fonctionne|s.affiche|s.ouvre|apparai[tî]t?) (pas|plus)|passe (en )?(sous|dessous|derri[èe]re|dessus)|d[ée]bord\\p{L}*|chevauch\\p{L}*|cass[ée]\\p{L}*|d[ée]cal[ée]\\p{L}*|coup[ée]e?s?|cach[ée]e?s?")
+export function reparation(texte: string): boolean {
   const t = propre(texte).replace(/[’`]/g, "'")
-  return FORT.test(t) || (LIEU.test(t) && AVIS.test(t))
+  return (REPARE.test(t) || retouche(t)) && !demandeDesign(texte)
 }
 // une feuille de style modifiée : c'est du design, même si le message ne le disait pas
 export const fichierDeStyle = (chemin: string) => /\.(css|scss|sass|less|styl)$/i.test(chemin)
@@ -54,16 +74,10 @@ export function projetNomme(texte: string, racines: readonly string[]): string {
 }
 
 // ───────── la méthode, donnée avec le premier message de design et rendue après chaque compaction ─────────
-export const METHODE_DESIGN = `MODE DESIGN (plugin econome). Cette demande touche à ce que l'utilisateur voit : on économise sur la lecture du code, jamais sur le regard ni sur les passes. Le reproche le plus courant : « pas beau », « fait IA », « pas travaillé ».
-1. Avant de dessiner. Charge la compétence frontend-design:frontend-design si ce n'est pas déjà fait dans cette conversation (elle est attendue ici, malgré toute consigne générale contre les compétences spécialisées). Regarde la vraie page à taille réelle, du haut jusqu'en bas, sur ordinateur et sur téléphone. Pour le code, lis en entier TOUT le CSS de la page et le sommaire du reste : econome te les prépare en deux ou trois fichiers dès qu'il connaît le projet. Ensuite, n'ouvre à la source que les composants que tu vas modifier, pas leurs voisins.
-2. Choisis une direction avant d'écrire du code. Pars de ce qui n'appartient qu'à cette marque : ses photos, son logo, sa matière, son métier, ses mots. Décide la grille, la typographie, les proportions, et l'élément qu'aucun autre site n'aurait. Si l'idée irait telle quelle à n'importe quel client (tout centré, bandeau blanc avec liens au milieu, petite étiquette de couleur au-dessus du titre, cartes arrondies à ombre, pastilles, dégradé, rangée « ★ 5,0 · 3 ans · sécurisé »), cherche-en une autre. Garde intact ce qu'il a dit aimer ; ne représente pas ce qu'il a refusé.
-3. Dessine, puis regarde toi-même la capture en grand (Read ; jamais mcp__econome__regarder pour juger un design). Critique-la en directeur artistique exigeant : ce qui est banal, ce qui flotte, se chevauche, se lit mal, cache la photo, est mal aligné ou mal proportionné. Corrige et regarde encore. Au moins deux passes complètes, puis autant qu'il reste un vrai défaut ; une passe = une étape, sans tout grouper dans un seul script.
-4. Mets l'avant et l'après côte à côte. Si ce n'est pas nettement mieux que l'original, ne le montre pas : change de direction au lieu de retoucher les détails.
-5. Montre-lui la capture finale, dis en deux phrases le parti pris, et signale toi-même ce qui reste faible.`
+export const METHODE_DESIGN = 'Design. Observe le rendu réel sur ordinateur et mobile. Repère les styles communs et les composants concernés avec Grep et des lectures ciblées. Préserve les choix validés. Vérifie le résultat après modification, corrige les défauts visibles et signale les limites de vérification.'
 
 // après une compaction, le modèle n'a plus vu une seule image : il doit regarder de nouveau avant de dessiner
 export function rappelDesign(vues: readonly string[], page = ''): string {
-  return METHODE_DESIGN + (page ? `\n\n${page}` : '') + (vues.length ? `\n\nLa conversation vient d'être résumée : tu n'as plus aucune image en tête. Regarde de nouveau avec Read, AVANT de dessiner, celles qui montrent l'état actuel :\n${vues.map(v => `- ${v}`).join('\n')}` : '')
+  return [METHODE_DESIGN, page, vues.length ? 'Captures disponibles si utiles '+vues.slice(0,3).join(', ') : ''].filter(Boolean).join('\n')
 }
 // ajouté aux consignes du résumé : ce qu'un résumé ordinaire perd et qu'un design ne peut pas perdre
-export const RESUME_DESIGN = `- DESIGN EN COURS, à garder en détail quelle que soit l'ancienneté : la direction choisie et pourquoi ; chaque avis de l'utilisateur sur le rendu, mot pour mot ; ce qu'il aime (à ne pas toucher) et ce qu'il a refusé, avec une phrase décrivant à quoi cela ressemblait ; les valeurs exactes (couleurs, polices, tailles, espacements, points de rupture) ; les défauts vus et pas encore corrigés ; le chemin des captures de l'avant et de l'état actuel, avec une phrase sur ce que chacune montre.`

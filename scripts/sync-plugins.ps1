@@ -1,6 +1,15 @@
-# Copie les plugins econome et pilote de ~/.claude/mes-plugins vers ce dépôt (à lancer avant un commit ou une release).
+# Copie les plugins econome et pilote de ~/.claude/mes-plugins vers ce dépôt (import facultatif).
 $src = Join-Path $env:USERPROFILE '.claude\mes-plugins'
 $dst = Join-Path $PSScriptRoot '..\plugins'
+# Empêcher une ancienne copie de développement de remplacer les plugins
+# intégrés. Les sources de référence de Hey Claude sont dans plugins/.
+foreach ($nom in 'econome', 'pilote') {
+  $ici = Join-Path $dst "$nom\.claude-plugin\plugin.json"
+  $import = Join-Path $src "$nom\.claude-plugin\plugin.json"
+  if (!(Test-Path -LiteralPath $import) -or ([version](Get-Content -LiteralPath $import -Raw | ConvertFrom-Json).version -lt [version](Get-Content -LiteralPath $ici -Raw | ConvertFrom-Json).version)) {
+    throw "Copie externe de $nom absente ou obsolète. Utiliser les sources dans plugins/."
+  }
+}
 # l'atelier générique d'econome (scripts réutilisables) voyage avec le plugin ; chemins perso → {{HOME}}
 $outils = Join-Path $env:USERPROFILE '.claude\econome\outils'
 $atelier = Join-Path $src 'econome\atelier'

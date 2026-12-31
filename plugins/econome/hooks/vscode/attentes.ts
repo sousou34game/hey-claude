@@ -5,12 +5,12 @@
 //   2. bot     : un petit modèle lit la commande, la fin des sorties et ce qui a été produit, et estime ce qui reste
 //   3. annonce : la durée donnée par Claude au lancement, ou celle des fois précédentes
 // Rien de tout ça n'attend dans un hook : tout se fait dans une minuterie, arrêtée quand il n'y a plus rien à suivre.
-import { E, PETIT_MODELE, R, T, cle, f, projetCourant, slash, type $ } from './etat.ts'
-import { appelPetit, lire, noter } from './base.ts'
+import { E, PETIT_MODELE, R, T, cle, f, projetCourant, slash, type $ } from '../etat.ts'
+import { appelPetit, lire, noter } from '../base.ts'
 import { captureFichier, capturesOutil, capturesRecentes, nettoyerCaptures, reprendreCaptures, toutesCaptures, viderCaptures, type Capture } from './captures.ts'
 import type { Vue } from './images.ts'
-import { quAttendre, signature } from './reperes.ts'
-import { ATTENTE } from './textes.ts'
+import { quAttendre, signature } from '../reperes.ts'
+import { ATTENTE } from '../textes.ts'
 import { adoucir, annonceDe, appelDans, cheminsCites, corriger, dureeAnnoncee, finDansSortie, habitude, lancementDans, lignesFinies, mesuresDe, meilleure, nombreRendu, noterMesures, noterPoint, resteDe, retenirPassage, sansFin, titreDe, type Annoncee, type Passage, type Serie, type Series } from './avancement.ts'
 
 type Etat = 'cours' | 'fini' | 'echec' | 'arrete'

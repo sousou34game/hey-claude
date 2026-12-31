@@ -269,6 +269,7 @@ ul.gestes { margin-top: 4px }
 .detail { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--trait) }
 .pensee { font-size: 13.5px; line-height: 1.55; color: var(--doux); white-space: pre-wrap; max-height: 190px; overflow-y: auto; margin-top: 12px; scrollbar-width: thin }
 .rate-bloc p { font-weight: 620; font-size: 17px }
+.rate-bloc .contour + .contour, .rate-bloc .noir + .contour { margin-left: 8px }
 .rate-bloc span { display: block; color: var(--doux); font-size: 14.5px; margin: 2px 0 12px }
 
 /* ───── le socle : saisie, écoute, liens ───── */
@@ -521,3 +522,34 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 #discret small { font-size: 14.5px; font-weight: 500; flex: none }
 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition-duration: .01s !important; animation-duration: 0s !important } }
+
+/* Accès au même sélecteur dans les deux tailles de la barre. */
+.raccourci-compte { display: inline-flex; gap: 5px; align-items: center }
+.raccourci-compte svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round }
+#pied > div { gap: 16px }
+#pied .limite, #haut .limite { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+#haut nav { min-width: 0; align-items: center; gap: clamp(12px,1.5vw,24px) }
+#haut nav:first-child { flex: none; margin-right: 12px }
+#pied .lien:not(.limite), #haut .lien:not(.limite) { flex-shrink: 0 }
+#compte-actif { overflow-wrap: anywhere }
+#comptes .aide-compte, #etat-comptes { color: var(--doux); font-size: 14px; line-height: 1.45; margin: 8px 0 14px }
+#comptes .aide-compte:last-child { margin-bottom: 5px }
+#comptes .contour { white-space: nowrap; padding: 9px 16px }
+#comptes .contour span { font-size: 18px; vertical-align: -1px; line-height: 1 }
+#liste-comptes { margin: 12px 0 16px; border-bottom: 1px solid var(--trait) }
+.un-compte { display: flex; gap: 12px; align-items: center; border-top: 1px solid var(--trait); padding: 13px 0 }
+.un-compte .identite { flex: 1; min-width: 0 }
+.un-compte b, .un-compte small { display: block; overflow-wrap: anywhere }
+.un-compte b { font-size: 15.5px; font-weight: 620 }
+.un-compte small { color: var(--doux); font-size: 13.5px; margin-top: 2px }
+.un-compte .initiale { background: #edf0f5; color: #48566c; display: grid; place-items: center; border-radius: 50%; width: 36px; height: 36px; font-size: 16px; font-weight: 620; flex: none }
+.un-compte .actuel { font-size: 14px; font-weight: 600; color: #226951; padding: 0 10px }
+.un-compte .retirer { font-size: 13px }
+#comptes button:disabled { opacity: .5; cursor: wait }
+#comptes button:focus-visible, .raccourci-compte:focus-visible, #cx-comptes:focus-visible { outline: 2px solid #335c95; outline-offset: 3px }
+#titre-comptes:focus { outline: none }
+@media (max-width: 1060px) {
+  #haut nav { gap: 11px }
+  #haut .lien { font-size: 13px }
+}
+@media (max-width: 940px) { #haut .raccourci-compte span { display: none } }

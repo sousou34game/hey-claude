@@ -1,5 +1,5 @@
 // Copies allégées des images, pour la petite fenêtre seulement (Claude lit l'image d'origine).
-import { BORD_MAX, E, PIXELS_MAX, f, type $ } from './etat.ts'
+import { BORD_MAX, E, PIXELS_MAX, f, type $ } from '../etat.ts'
 
 // ───────── images allégées ─────────
 export type Vue = { w: number; h: number; nw: number; nh: number; out: string }

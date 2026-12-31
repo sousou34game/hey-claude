@@ -15,8 +15,9 @@ Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres pr
 - Glisse un fichier dans la barre, ou colle une image (Ctrl + V) : il est joint à ta demande.
 - Depuis le téléphone : la web app mobile pilote Hey Claude à distance.
 - Livrée avec deux plugins Claude Code :
-  - **econome** : économise les tokens (cartes du code, choix automatique du modèle et de l'effort, compaction) ;
-  - **pilote** : Claude peut voir l'écran et utiliser la souris et le clavier (pour l'arrêter : Échap, ou la souris dans le coin haut-gauche).
+  - **Économe** sélectionne localement les extraits utiles, réduit les longues sorties et mesure les interventions. La commande `/eco` affiche son état.
+  - **Pilote** peut voir le bureau et utiliser la souris et le clavier. Dans la barre, six de ses sept outils se chargent à la demande. Appuie sur Échap pour interrompre une tâche. Utilise `/pilote off` pour arrêter Pilote et `/pilote on` pour le réactiver.
+- Le bouton **Compte** permet de changer de compte Claude dans la barre. Chaque profil a son propre historique. Le changement de profil dans la barre laisse la connexion de VS Code intacte.
 
 ## Installation
 
@@ -35,13 +36,13 @@ Au premier démarrage :
 
 1. si Claude Code n'est pas sur le PC, Hey Claude l'installe tout seul (installeur officiel, **pas besoin de VS Code**) ;
 2. une carte « Connecte ton compte Claude » apparaît : un clic, la page de connexion Claude s'ouvre dans ton navigateur (Chrome…), tu te connectes, tu cliques sur « Autoriser », et c'est prêt ;
-3. les plugins **econome** et **pilote** s'installent, et Hey Claude se lance avec Windows.
+3. les plugins **Économe** et **Pilote** sont intégrés à la barre, et Hey Claude se lance avec Windows.
 
 La version 2 remplace l'ancienne version Electron : ses réglages, son historique et le code du téléphone sont gardés.
 
 ## Mises à jour
 
-Hey Claude se met à jour tout seul : il cherche au démarrage puis toutes les 30 minutes, et installe quand il n'est pas utilisé. Les plugins **econome** et **pilote** suivent, y compris ceux installés avant Hey Claude depuis une archive (catalogue `mes-plugins`) : ils sont remplacés, réglages gardés.
+Hey Claude se met à jour tout seul : il cherche au démarrage puis toutes les 30 minutes, et installe quand il n'est pas utilisé. Les deux plugins intégrés suivent la version de Hey Claude. La barre évite de les charger deux fois si Claude Code les connaît déjà. Les installations existantes des catalogues de Hey Claude restent prises en charge.
 
 En cas de doute, le journal est dans `%APPDATA%\claude-barre\barre.log`.
 
@@ -62,5 +63,13 @@ cargo tauri build      # installeur dans rust/target/release/bundle/nsis/
 cargo test             # essais du code
 ```
 
-`powershell -File scripts/sync-plugins.ps1` recopie les plugins depuis ~/.claude/mes-plugins.
+Les sources livrées sont dans `plugins/`. Le script `scripts/sync-plugins.ps1` sert uniquement à importer une copie de développement et refuse les versions plus anciennes. Depuis la racine, lancer les tests de Pilote avec Node 24 et Windows PowerShell.
+
+```powershell
+node --test tests/pilote.mjs
+.\tests\pilote-natif.ps1
+```
+
+Les tests utilisent un bureau fictif. La mesure locale de Pilote sépare les tokens d’entrée, de cache et de sortie. Une mesure incomplète est signalée. Ces chiffres ne prédisent ni le quota ni le prix d’une tâche.
+
 L'ancienne version Electron (main.js, distant.js) reste à la racine pour référence.

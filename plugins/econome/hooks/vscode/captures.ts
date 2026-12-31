@@ -1,6 +1,6 @@
 // Les dernières images que Claude a regardées (captures, rendus, planches) : montrées en direct dans la fenêtre des attentes,
 // pour que l'utilisateur les voie sans ouvrir VS Code. Une copie est gardée : Claude réécrit souvent le même fichier.
-import { E, cle, f, slash, type $ } from './etat.ts'
+import { E, cle, f, slash, type $ } from '../etat.ts'
 import { reduireImage, type Vue } from './images.ts'
 
 export type Capture = { id: string; t: number; titre: string; copie: string; origine: string; mtime: number; marque: string }

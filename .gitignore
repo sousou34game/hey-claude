@@ -11,3 +11,5 @@ dist-1.6/
 dist-1.7/
 dist-1.7.1/
 dist-1.8.0/
+# Copie locale utilisée par les builds préliminaires 2.4
+econome-embarque/

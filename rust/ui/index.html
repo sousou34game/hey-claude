@@ -22,6 +22,7 @@
     </nav>
     <nav>
       <button type="button" class="lien limite" data-action="limites" hidden></button>
+      <button type="button" class="lien raccourci-compte" data-action="comptes" aria-controls="comptes" aria-expanded="false" aria-label="Changer de compte Claude" title="Changer de compte Claude"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.7"/><path d="M4.6 20c.5-4 3.2-6 7.4-6s6.9 2 7.4 6"/></svg><span>Compte</span></button>
       <button type="button" class="lien" data-action="reglages">Réglages</button>
       <button type="button" class="lien fort" data-action="taille">Réduire</button>
     </nav>
@@ -55,9 +56,19 @@
     <div id="liste-conv"></div>
   </section>
 
+  <section id="comptes" class="bulle vue" aria-labelledby="titre-comptes" hidden>
+    <header><h2 id="titre-comptes" tabindex="-1">Changer de compte</h2><button type="button" class="lien" data-action="fermer-vue">Fermer</button></header>
+    <p class="aide-compte">Chaque compte a son historique. Ce choix ne change rien dans VS Code ou le terminal.</p>
+    <div id="liste-comptes" aria-label="Comptes Claude"></div>
+    <p id="etat-comptes" role="status" hidden></p>
+    <button type="button" class="contour" data-action="ajouter-compte"><span aria-hidden="true">＋</span> Ajouter un compte</button>
+    <p class="aide-compte">Vérifie l’adresse dans ton navigateur avant de cliquer sur « Autoriser ».</p>
+  </section>
+
   <section id="reglages" class="bulle vue" aria-label="Réglages" hidden>
     <header><h2>Réglages</h2><button type="button" class="lien" data-action="fermer-vue">Fermer</button></header>
     <div class="corps">
+      <div class="reglage"><div><b>Compte Claude</b><span id="compte-actif">Compte principal</span></div><button type="button" class="contour" data-action="comptes">Changer de compte</button></div>
       <div class="reglage"><label for="r-voix"><b>Claude parle</b><span>Il lit ses réponses à voix haute.</span></label><input type="checkbox" class="bascule" id="r-voix"></div>
       <div id="liste-voix" role="radiogroup" aria-label="Voix de Claude"></div>
       <div class="reglage" id="reglage-appel"><label for="r-appel"><b>Répondre à « Hey Claude »</b><span>Dis son nom pour l’ouvrir, sans toucher au clavier. Le micro reste ouvert, rien ne quitte ton PC.</span></label><input type="checkbox" class="bascule" id="r-appel"></div>
@@ -75,8 +86,10 @@
       <button type="button" class="noir" id="cx-bouton">Se connecter avec Claude</button>
       <div id="cx-etape" hidden><i class="soleil tourne"></i><span>En cours…</span></div>
       <a id="cx-lien" href="#" hidden>Rouvrir la page de connexion</a>
+      <button type="button" class="lien" id="cx-comptes" hidden>Choisir un compte</button>
+      <button type="button" class="lien" id="cx-annuler" hidden>Annuler</button>
     </div>
-    <form id="cx-code" hidden autocomplete="off"><input id="cx-champ" placeholder="Si la page affiche un code, colle-le ici" spellcheck="false"><button type="submit" class="contour">Valider</button></form>
+    <form id="cx-code" hidden autocomplete="off"><input id="cx-champ" type="password" aria-label="Code de connexion Claude" placeholder="Si la page affiche un code, colle-le ici" spellcheck="false"><button type="submit" class="contour">Valider</button></form>
   </section>
 
   <!-- une seule surface : la saisie, ou l'écoute, et les liens dessous -->
@@ -105,7 +118,8 @@
         <button type="button" class="lien" data-action="cote" title="Ctrl + T" hidden>Ouvrir à côté</button>
         <span class="vide"></span>
         <button type="button" class="lien limite" data-action="limites" hidden></button>
-        <button type="button" class="lien" data-action="reglages">Réglages</button>
+        <button type="button" class="lien raccourci-compte" data-action="comptes" aria-controls="comptes" aria-expanded="false" aria-label="Changer de compte Claude" title="Changer de compte Claude"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.7"/><path d="M4.6 20c.5-4 3.2-6 7.4-6s6.9 2 7.4 6"/></svg><span>Compte</span></button>
+      <button type="button" class="lien" data-action="reglages">Réglages</button>
         <button type="button" class="lien fort" data-action="taille">Plein écran</button>
       </div></footer>
     </div>

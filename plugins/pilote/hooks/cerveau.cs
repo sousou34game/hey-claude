@@ -68,15 +68,50 @@ public sealed class Cerveau {
     using (var q = new EncoderParameters(1)) { q.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L); im.Save(s, c, q); }
   }
 
-  string Dire(string texte, string image, int maxMs, out int sortie) {
+  // L'état appartient à un seul processus Claude. Une image omise est
+  // toujours suivie d'un renvoi. Rien n'est partagé avec le conseiller.
+  internal sealed class DerniereVue {
+    string jpeg, cadre; long date;
+    public bool Identique(string image, string zone, long maintenant) {
+      return !String.IsNullOrEmpty(zone) && !String.IsNullOrEmpty(image) && zone == cadre &&
+        maintenant >= date && maintenant - date < 30000 && String.Equals(jpeg, image, StringComparison.Ordinal);
+    }
+    public void Confirmer(string image, string zone, long maintenant) {
+      jpeg = image; cadre = zone; date = maintenant;
+    }
+  }
+  readonly DerniereVue vue = new DerniereVue();
+  public sealed class Mesure {
+    public long entree, lecture, ecriture, sortie;
+    public bool identique, connue;
+    public void Lire(Dictionary<string,object> u) {
+      if (u == null) return;
+      entree = Compte(u,"input_tokens"); lecture = Compte(u,"cache_read_input_tokens");
+      ecriture = Compte(u,"cache_creation_input_tokens"); sortie = Compte(u,"output_tokens");
+      connue = u.ContainsKey("input_tokens") && u.ContainsKey("output_tokens");
+    }
+    static long Compte(Dictionary<string,object> u, string k) {
+      long v; object x;
+      return u.TryGetValue(k,out x) && Int64.TryParse(Convert.ToString(x),out v) && v >= 0 ? v : 0;
+    }
+  }
+
+  string Dire(string texte, string image, string cadre, int maxMs, out Mesure mesure) {
     lock (verrou) {
       vu = DateTime.Now;
       var blocs = new ArrayList();
-      if (image != null) blocs.Add(new { type = "image", source = new { type = "base64", media_type = "image/jpeg", data = Jpeg(image) } });
+      mesure = new Mesure();
+      string jpeg = image == null ? null : Jpeg(image);
+      long maintenant = Tour.T;
+      mesure.identique = vue.Identique(jpeg, cadre, maintenant);
+      // En cas d'échec, la tentative suivante doit recevoir l'image entière.
+      vue.Confirmer(null, null, maintenant);
+      if (mesure.identique) texte = "Image strictement identique au tour précédent. Même repère, réutilise la vue précédente.\n" + texte;
+      else if (jpeg != null) blocs.Add(new { type = "image", source = new { type = "base64", media_type = "image/jpeg", data = jpeg } });
       blocs.Add(new { type = "text", text = texte });
       byte[] b = new UTF8Encoding(false).GetBytes(Js.Serialize(new { type = "user", message = new { role = "user", content = blocs } }) + "\n");
       p.StandardInput.BaseStream.Write(b, 0, b.Length); p.StandardInput.BaseStream.Flush();
-      var fin = DateTime.Now.AddMilliseconds(maxMs); sortie = 0; long debut = Tour.T;
+      var fin = DateTime.Now.AddMilliseconds(maxMs); long debut = Tour.T;
       for (;;) {
         var t = p.StandardOutput.ReadLineAsync();
         while (!t.Wait(60)) {
@@ -86,16 +121,17 @@ public sealed class Cerveau {
         if (t.Result == null) throw new Exception("Claude s'est arrêté");
         if (!t.Result.Contains("\"type\":\"result\"")) continue;
         var j = Js.Deserialize<Dictionary<string, object>>(t.Result);
-        object u; if (j.TryGetValue("usage", out u) && u is Dictionary<string, object> && ((Dictionary<string, object>)u).ContainsKey("output_tokens")) sortie = Convert.ToInt32(((Dictionary<string, object>)u)["output_tokens"]);
+        object u; if (j.TryGetValue("usage", out u)) mesure.Lire(u as Dictionary<string,object>);
         object r; string rep = j.TryGetValue("result", out r) ? Convert.ToString(r) : "";
         object er; if (j.TryGetValue("is_error", out er) && er is bool && (bool)er) throw new Exception("Claude : " + (rep.Length > 200 ? rep.Substring(0, 200) : rep));
+        if (!mesure.identique && !String.IsNullOrEmpty(rep)) vue.Confirmer(jpeg, cadre, maintenant);
         vu = DateTime.Now; return rep;
       }
     }
   }
 
   // un fil = une tâche ; le premier appel prend le Claude de réserve s'il convient, puis en prépare un autre
-  public static string Penser(string fil, string modele, string effort, string systeme, string texte, string image, int maxMs, out int sortie) {
+  public static string Penser(string fil, string modele, string effort, string systeme, string texte, string image, string cadre, int maxMs, out Mesure mesure) {
     string cle = modele + "|" + effort + "|" + systeme; Cerveau c;
     lock (fils) {
       if (!fils.TryGetValue(fil, out c) || !c.Vivant) {
@@ -103,7 +139,7 @@ public sealed class Cerveau {
         fils[fil] = c;
       }
     }
-    return c.Dire(texte, image, maxMs, out sortie);
+    return c.Dire(texte, image, cadre, maxMs, out mesure);
   }
   public static void Chauffer(string modele, string effort, string systeme) {
     string cle = modele + "|" + effort + "|" + systeme;

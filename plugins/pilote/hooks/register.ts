@@ -15,6 +15,7 @@ type Elt = [type: string, nom: string, x: number, y: number, valeur: string, act
 type Rep = { ok: boolean; urgence?: boolean; erreur?: string; titre?: string; elements?: Elt[]; total?: number; fenetres?: string[]
   trouve?: boolean; ou?: string; nom?: string; type?: string; x?: number; y?: number; expire?: boolean; ms?: number
   verdict?: string; aire?: number; texte?: string; sortie?: number
+  entree?: number; lecture?: number; ecriture?: number; connue?: boolean; identique?: boolean
   valeur?: string; coche?: 'oui' | 'non'; secret?: boolean; rect?: [x: number, y: number, w: number, h: number]
   lignes?: [texte: string, x: number, y: number, w: number, h: number][]; w?: number; h?: number; couvert?: boolean
   occupe?: boolean; fige?: boolean; pris?: boolean; stop?: boolean } & Partial<Carte>
@@ -27,7 +28,7 @@ const P = {
   dossier: '',
   exe: '',
   port: 0,            // pilote.exe en mode serveur (un seul processus pour la session) ; 0 = pas encore prêt
-  serveurLance: false,
+  serveurLance: false, overlayLance: false, hey: false,
   actif: true,
   carte: undefined as Carte | undefined,
   elements: [] as Elt[],
@@ -95,15 +96,23 @@ const sansAccents = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g
 // un appel $ en cours ne l'use pas : les attentes longues passent donc par pilote.exe (Thread.Sleep)
 const pause = async ($: $, ms: number) => {
   if (ms <= 400 || !P.exe) return new Promise<void>(ok => { $.clock.after(ms, () => ok()) })
-  await compiler($)
   if (P.port) { try { await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: `attendre\n${Math.round(ms)}` }); return } catch { /* repli */ } }
+  await compilerSiAbsent($)
   await $.process.run([P.exe, 'attendre', String(Math.round(ms))], { timeoutMs: ms + 15000 })
 }
 const borne = (v: unknown, def: number, max: number) => (typeof v === 'number' ? Math.min(Math.max(v, 0), max) : def)
 
 // ───────── pilote.exe ─────────
 const SOURCES = ['pilote.cs', 'tour.cs', 'cerveau.cs', 'ecran.cs', 'stabilite.cs']   // serveur, à qui est la souris, petits Claude, images d'écran, « l'écran a fini de bouger »
+let compilation: Promise<void> | undefined
 async function compiler($: $) {
+  // La compilation et le test de présence ne sont pas répétés à chaque
+  // interrogation de champ tant que le serveur répond.
+  if (P.port) return
+  if (!compilation) compilation=compilerSiAbsent($).finally(()=>{ compilation=undefined })
+  return compilation
+}
+async function compilerSiAbsent($: $) {
   if (await $.fs.exists(P.exe)) return
   const cs = SOURCES.map(n => `${$.plugin.root}/hooks/${n}`.replace(/\//g, '\\'))
   const W = 'C:/Windows/System32/WinMetadata'
@@ -146,14 +155,21 @@ async function demarrerServeur($: $) {
   })()
 }
 
+async function verifierGuetteur($:$) {
+  const fichier=P.dossier+'/guetter.exe'
+  const marque=P.dossier+'/guetter-version.txt'
+  if (await $.fs.exists(fichier) && await $.fs.read(marque).catch(()=>'')===P.exe) return
+  await preparerGuetteur($)
+}
 // guetter.exe (copie stable de pilote.exe) : Bash run_in_background le lance, Claude est réveillé quand le texte apparaît
 async function preparerGuetteur($: $) {
   await compiler($)
   const dest = `${P.dossier}/guetter.exe`.replace(/\//g, '\\')
-  await $.process.run(['cmd', '/c', 'copy', '/y', P.exe.replace(/\//g, '\\'), dest], { timeoutMs: 15000 }).catch(() => {}) // en cours d'usage : garde l'ancienne copie
+  const copie=await $.process.run(['cmd', '/c', 'copy', '/y', P.exe.replace(/\//g, '\\'), dest], { timeoutMs: 15000 }).catch(() => {}) // en cours d'usage : garde l'ancienne copie
+  if (copie?.exitCode===0) await $.fs.write(P.dossier+'/guetter-version.txt',P.exe)
 }
 
-const GESTES = new Set(['clic', 'remplir', 'choisir', 'glisser', 'molette', 'texte', 'touches'])
+const GESTES = new Set(['clic', 'remplir', 'choisir', 'glisser', 'molette', 'texte', 'touches', 'adresse', 'focus', 'degager', 'bouger'])
 async function demander($: $, args: (string | number)[]): Promise<Rep | undefined> {
   const h = await $.http.fetch(`http://127.0.0.1:${P.port}/`, { method: 'POST', body: args.map(String).join('\n') })
   return h.ok ? JSON.parse(h.text) as Rep : undefined
@@ -165,6 +181,7 @@ const ECHAP = 'L’utilisateur a appuyé sur Échap : il veut que tu ARRÊTES. N
 async function prendreTour($: $) {
   if (!P.actif) throw new Error('pilote est arrêté par l’utilisateur (/pilote on pour reprendre). N’agis plus, préviens-le.')
   if (await stoppeParEchap($)) throw new Error(ECHAP)
+  void lancerOverlay($).catch(err=>$.ui.log(String(err)))
   await serveurPret($).catch(() => {})
   const debut = await $.clock.now()
   for (let essai = 0; P.port; essai++) {
@@ -192,6 +209,7 @@ async function rendreTour($: $) {
 // un outil qui touche à la souris ou au clavier : son tour d'abord, et rien ne se perd s'il échoue
 async function avecSouris($: $, e: unknown, outil: 'faire' | 'souris' | 'clavier' | 'enchainer') {
   const tache = outil === 'faire', x = e as Record<string, unknown>
+  if (P.taches || (tache && P.outils)) return refus(new Error('Un geste est en cours dans cette conversation. Attends son résultat avant de poursuivre.'))
   P.outils++; if (tache) P.taches++
   try {
     await prendreTour($)
@@ -210,7 +228,8 @@ async function signaler($: $, texte: string) {
 }
 
 async function exe($: $, args: (string | number)[], timeoutMs = 30000): Promise<Rep> {
-  await compiler($)
+  if (!P.port && args[0] === 'penser') throw new Error('Mini a perdu sa session. Vérifie le résultat avant de reprendre.')
+  if (!P.port) await compiler($)
   P.derniereAction = await $.clock.now()
   const action = args[0] === 'calme' ? args.slice(2) : args
   await viser($, action)
@@ -222,6 +241,7 @@ async function exe($: $, args: (string | number)[], timeoutMs = 30000): Promise<
     } catch { /* serveur tombé : repli sur un processus, puis relance */ }
     P.port = 0; P.tenue = false
     // un geste peut-être déjà fait ne se refait pas à l'aveugle
+    if (action[0]==='penser') throw new Error('Mini a perdu sa session. Vérifie le résultat avant de reprendre.')
     if (GESTES.has(String(action[0]))) throw new Error('le pilote a redémarré pendant ce geste : regarde l’écran avant de le refaire.')
   }
   if (!P.serveurLance) void demarrerServeur($).catch(() => {})
@@ -248,6 +268,11 @@ async function viser($: $, args: (string | number)[]) {
 
 // ───────── overlay : cadre jaune + chat transparent (overlay.exe lit overlay.txt) ─────────
 async function lancerOverlay($: $) {
+  if (P.overlayLance || !P.actif) return
+  P.overlayLance=true
+  try { await ouvrirOverlay($) } catch(err) { P.overlayLance=false; throw err }
+}
+async function ouvrirOverlay($: $) {
   if (!(await $.fs.exists(P.overlayExe))) {
     const cs = `${$.plugin.root}/hooks/overlay.cs`.replace(/\//g, '\\')
     const r = await $.process.run([
@@ -260,7 +285,8 @@ async function lancerOverlay($: $) {
   // l'enfant vit tant que le module est chargé (un rechargement le relance)
   void (async () => {
     try { for await (const _ of $.process.spawn({ argv: [P.overlayExe, P.overlay.replace(/\//g, '\\'), `${$.plugin.root}/hooks/repliques.txt`.replace(/\//g, '\\')] })) { /* rien à lire */ } }
-    catch (err) { $.ui.log(`pilote overlay : ${err}`, { to: 'debug' }) }
+    catch (err) { $.ui.log(String(err), { to: 'debug' }) }
+    finally { P.overlayLance=false }
   })()
 }
 
@@ -270,7 +296,7 @@ function etatTexte() {
 }
 
 async function ecrireMaintenant($: $) {
-  if (!P.overlay) return
+  if (!P.overlay || (P.hey && !P.overlayLance)) return
   const t = await $.clock.now(), moi = P.conv || String(P.port)
   const tenue = P.tenue && (P.taches > 0 || P.outils > 0 || t - P.finAction < 20000)
   // un seul affichage pour toutes les conversations : celle qui a la souris est seule à l'écrire
@@ -286,13 +312,13 @@ async function ecrireMaintenant($: $) {
     `TRAVAIL ${P.tourPrincipal || P.agents.size > 0 ? 1 : 0} ${P.finMs}`,
     `VISE ${P.vise.t} ${P.vise.x} ${P.vise.y} ${P.vise.k || '-'} ${P.vise.x2} ${P.vise.y2}`,
     `BULLE ${P.bulle.t} ${P.bulle.texte.replace(/\s+/g, ' ')}`,
-    ...P.fil.map(([k, s]) => `M ${k} ${s}`), 'FIN',
+    ...(P.avecChat ? P.fil : []).map(([k, s]) => `M ${k} ${s}`), 'FIN',
   ]
   await $.fs.write(P.overlay, lignes.join('\n') + '\n')
 }
 
 function ecrireOverlay($: $) {
-  if (P.aEcrire || !P.overlay) return
+  if (P.aEcrire || !P.overlay || (P.hey && !P.overlayLance)) return
   P.aEcrire = true
   $.clock.after(120, () => { P.aEcrire = false; void ecrireMaintenant($).catch(() => {}) })
 }
@@ -372,7 +398,7 @@ function arreter($: $, pourquoi: string) {
 
 // Échap pendant qu'il agit : l'heure est écrite dans stop.txt. Il ne nous concerne que si on avait la souris (ou si on l'attendait) à cet instant.
 async function stoppeParEchap($: $) {
-  if (P.stoppe) return true
+  if (!P.actif || P.stoppe) return true
   if (!P.overlay || !P.tenueDepuis) return false
   try {
     const ts = Number(String(await $.fs.read(P.overlay.replace(/overlay\.txt$/, 'stop.txt'))).trim())
@@ -417,7 +443,7 @@ async function capture($: $, o: { tous?: boolean; grille?: boolean; zone?: unkno
   // écran inchangé depuis la dernière image vue par CE fil (agent ou conversation) : ~800 tokens épargnés.
   // Une seule fois de suite : si le modèle redemande, il reçoit l'image (elle a pu sortir de son contexte).
   const qui = o.qui ?? 'principal'
-  const cle = args.slice(2).join(',')
+  const cle = JSON.stringify([args.slice(2),r.titre,r.ox,r.oy,r.echelle,r.iw,r.ih])
   const avant = P.vues.get(qui)
   const t = await $.clock.now()
   if (avant && !avant.dejaDit && avant.cle === cle && avant.data === base64 && t - avant.t < 600000) {
@@ -593,13 +619,18 @@ export const register: Register = on => {
     const r = await next(e)
     const home = ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replace(/\\/g, '/')
     P.dossier = `${home}/.claude/pilote`
+    P.hey = (await $.env.get('CLAUDE_BARRE'))==='1'
     P.conv = ((await $.env.get('HEY_CLAUDE_FENETRE')) ?? '').replace(/\D/g, '')
     const cs = await Promise.all(SOURCES.map(n => $.fs.stat(`${$.plugin.root}/hooks/${n}`)))
     P.exe = `${P.dossier}/pilote-${cs.reduce((a, x) => a + x.size, 0)}-${Math.round(Math.max(...cs.map(x => x.mtimeMs)))}.exe`
-    P.actif = ((await $.store.get('actif')) as boolean | undefined) ?? true
+    P.actif = ((await $.store.get('actif')) as boolean | undefined) ?? !(P.hey && await $.env.get('HEY_PILOTE_ARRET') === '1')
     if (!(await $.fs.exists(P.dossier))) await $.fs.write(`${P.dossier}/.garder`, '')
-    // compile si besoin, puis démarre le serveur (toujours chaud) et la copie guetter.exe
-    $.clock.after(50, () => { void demarrerServeur($).then(() => preparerGuetteur($)).catch(err => $.ui.log(`pilote: ${err}`)) })
+    // Dans la barre, charger le serveur au premier usage. L’observateur
+    // de fenêtres reste disponible pour les demandes de surveillance.
+    if (P.actif) $.clock.after(50, () => {
+      if (!P.actif) return
+      void (P.hey ? verifierGuetteur($) : demarrerServeur($).then(()=>preparerGuetteur($))).catch(err=>$.ui.log(String(err)))
+    })
 
     await $.tool.register({
       name: 'faire', isDeferred: false,
@@ -615,7 +646,7 @@ export const register: Register = on => {
       },
     })
     await $.tool.register({
-      name: 'ecran', isDeferred: false,
+      name: 'ecran', isDeferred: P.hey,
       description: 'Capture d’écran nette (image ~800 tokens : à utiliser en dernier recours). Pour lire un détail ou un petit texte, ZOOME au lieu de deviner : zone:[x,y,w,h] (pixels de la dernière image) ou cible:"nom d’un élément" ; la zone revient en pixels réels, agrandie jusqu’à 2×. net:true = vue d’ensemble plus détaillée (~1 800 tokens).',
       inputSchema: {
         type: 'object',
@@ -631,12 +662,12 @@ export const register: Register = on => {
       },
     })
     await $.tool.register({
-      name: 'elements', isDeferred: false,
+      name: 'elements', isDeferred: P.hey,
       description: 'Liste en texte les boutons, liens, champs, onglets… visibles de la fenêtre active (UI Automation, y compris pages web Chrome), numérotés. Bien moins cher qu’une image.',
       inputSchema: { type: 'object', properties: { filtre: { type: 'string', description: 'Mots à chercher dans les noms (conseillé).' }, max: { type: 'number' }, fenetres: { type: 'boolean', description: 'true : liste plutôt les fenêtres ouvertes (titres), de la plus en avant à la plus en arrière.' }, note: NOTE } },
     })
     await $.tool.register({
-      name: 'lire', isDeferred: false,
+      name: 'lire', isDeferred: P.hey,
       description: 'Lit le TEXTE affiché à l’écran (OCR intégré à Windows, ~0,5 s) sans envoyer d’image : ~10× moins cher qu’ecran. Marche partout, y compris jeux, Blender, vidéos, images, terminaux. Pour cliquer un texte lu : souris cible:"ce texte".',
       inputSchema: {
         type: 'object',
@@ -651,7 +682,7 @@ export const register: Register = on => {
       },
     })
     await $.tool.register({
-      name: 'souris', isDeferred: false,
+      name: 'souris', isDeferred: P.hey,
       description: 'Souris. Vise par cible:"nom" (le plus sûr et le moins cher), par element:n (numéro de la dernière liste) ou par x,y (pixels de la dernière image). action : clic (défaut), double, droit, milieu, bouger, glisser (vers x2,y2), molette (crans>0 = haut).',
       inputSchema: {
         type: 'object',
@@ -667,12 +698,12 @@ export const register: Register = on => {
       },
     })
     await $.tool.register({
-      name: 'clavier', isDeferred: false,
+      name: 'clavier', isDeferred: P.hey,
       description: 'Clavier. texte : tape tel quel (accents ok, \\n = Entrée). touches : raccourcis séparés par des espaces, ex. "win+r", "ctrl+l", "alt+f4", "tab tab enter", "k". Noms : ctrl shift alt win enter esc tab space backspace delete home end pageup pagedown up down left right f1-f24 playpause mute volumeup volumedown, lettres, chiffres.',
       inputSchema: { type: 'object', properties: { texte: { type: 'string' }, touches: { type: 'string' }, fenetre: FENETRE, note: NOTE, ...APRES } },
     })
     await $.tool.register({
-      name: 'enchainer', isDeferred: false,
+      name: 'enchainer', isDeferred: P.hey,
       description: 'Plusieurs actions souris/clavier en UN appel, exécutées sur place en quelques ms chacune (bien plus rapide et moins cher que des appels séparés). Chaque étape peut combiner, dans cet ordre : fenetre (premier plan), si / si_absent (réflexe conditionnel), attendre / attendre_disparu (titre, bouton OU texte à l’écran), souris (cible | element | x,y + action), clavier (texte | touches), repeter / jusqua (boucle), delai_ms, lire (texte à l’écran). S’arrête à la première étape qui échoue et dit laquelle. Écris tout le scénario prévisible d’un coup, avec ses cas (si) : un seul aller-retour.',
       inputSchema: {
         type: 'object',
@@ -710,7 +741,7 @@ export const register: Register = on => {
       name: 'pilote',
       description: 'Contrôle le PC Windows de l’utilisateur (souris, clavier, écran) pour faire une tâche à sa place : réglages Windows, applications, navigateur, vidéos… Donne-lui la tâche complète en une phrase. Économise les tokens : la boucle et ses captures restent hors de la conversation.',
       prompt: CONSIGNES,
-      tools: ['mcp__pilote__ecran', 'mcp__pilote__lire', 'mcp__pilote__elements', 'mcp__pilote__souris', 'mcp__pilote__clavier', 'mcp__pilote__enchainer', 'PowerShell', 'Bash'],
+      tools: ['mcp__pilote__ecran', 'mcp__pilote__lire', 'mcp__pilote__elements', 'mcp__pilote__souris', 'mcp__pilote__clavier', 'mcp__pilote__enchainer', 'PowerShell', 'Bash', 'ToolSearch'],
       model: 'sonnet',
       effort: 'low',
       maxTurns: 60,
@@ -724,8 +755,8 @@ export const register: Register = on => {
     P.overlay = `${P.dossier}/overlay.txt`
     P.avecChat = false   // chat retiré (la barre Claude le remplace)
     P.avecCadre = ((await $.store.get('cadre')) as boolean | undefined) ?? true
-    $.clock.after(300, () => { void lancerOverlay($).catch(err => $.ui.log(`pilote overlay : ${err}`)) })
-    $.clock.every(20000, () => { void oublierAgentsFinis($).then(() => ecrireMaintenant($)).catch(() => {}) })   // signe de vie
+    if (!P.hey && P.actif) $.clock.after(300, () => { void lancerOverlay($).catch(err => $.ui.log(`pilote overlay : ${err}`)) })
+    $.clock.every(20000, () => { if (!P.hey || P.overlayLance || P.agents.size) void oublierAgentsFinis($).then(() => ecrireMaintenant($)).catch(() => {}) })   // signe de vie
     return r
   })
 
@@ -747,7 +778,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     const id = (e as { agentId?: string }).agentId
-    if (id) { P.agents.delete(id); P.agentsPilote.delete(id); P.agentsDepuis.delete(id) }
+    if (id) { P.vues.delete(id); P.agents.delete(id); P.agentsPilote.delete(id); P.agentsDepuis.delete(id) }
     else {
       P.etat = e.reason === 'aborted' ? 'interrompu · à toi' : 'a fini · à toi'; P.tourPrincipal = false
       if (e.reason === 'aborted' && P.outils) P.stoppe = true   // arrêté au milieu d'une tâche : elle ne continue pas toute seule
@@ -758,9 +789,18 @@ export const register: Register = on => {
     return r
   })
 
+  on('command.run',{command:'clear'},async ($,e,next)=>{
+    P.vues.clear(); P.elements=[]; P.carte=undefined
+    return next(e)
+  })
   // consigne courte pour la conversation principale
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
+    if (!P.actif) return r
+    if (P.hey) {
+      const text='Pour piloter le PC, confie le but complet à mcp__pilote__faire. Outils de détail via ToolSearch (pilote) : lire, elements, ecran, souris, clavier, enchainer. Préviens avant la prise de main. Rien de sensible ou irréversible sans accord explicite. Pour surveiller du texte en fond, guetter.exe dans '+P.dossier+'.'
+      return { ...r, sections:[...r.sections,{id:'pilote:usage',scope:'session' as const,text}] }
+    }
     return { ...r, sections: [...r.sections, { id: 'pilote:usage', scope: 'session' as const, text: `Plugin pilote : tu as des yeux et des mains sur le PC de l’utilisateur, sers-t’en DE TOI-MÊME dès que c’est utile, sans attendre qu’il le demande : vérifier visuellement le résultat de ton travail (une appli, un site, un jeu, un réglage), lancer ou tester ce que tu viens de modifier, régler une option qui ne se fait que dans une interface, constater un bug qu’il décrit. Pour plus d’un ou deux gestes, donne la tâche complète à mcp__pilote__faire but:"…" (un seul appel, ~2 s par geste, captures hors de ta conversation ; autorise:"…" seulement pour ce que l’utilisateur a vraiment demandé d’envoyer, acheter ou supprimer) et crois son compte rendu ; pour une action unique et évidente, utilise directement mcp__pilote__souris cible:"…" ou mcp__pilote__clavier (avec fenetre:"…" pour viser la bonne fenêtre), et pour une courte suite connue d’avance, un seul mcp__pilote__enchainer (réflexes si/attendre/jusqua possibles). Pour LIRE l’écran sans image : mcp__pilote__lire. Pour être prévenu en fond quand un texte ou une fenêtre apparaît (installation, rendu, téléchargement, erreur) : Bash run_in_background "${P.dossier}/guetter.exe" "texte" --max 600 (--absent pour attendre qu’il disparaisse) ; tu es réveillé à ce moment-là. Reste prudent : rien d’irréversible ni d’engageant (achat, envoi, suppression, identifiants) sans son accord, et ne prends pas la main pendant qu’il joue ou travaille dans une autre fenêtre sans le prévenir.` }] }
   })
 
@@ -768,6 +808,8 @@ export const register: Register = on => {
     const a = e.args.trim().toLowerCase()
     if (a === 'on' || a === 'off') {
       P.actif = a === 'on'
+      if (!P.actif) { P.stoppe=true; P.vues.clear(); P.carte=undefined; P.elements=[] }
+      else { if (!P.outils) P.stoppe=false; void verifierGuetteur($).catch(()=>{}) }
       await $.store.set('actif', P.actif)
       $.ui.status(P.actif ? 'pilote · prêt' : 'pilote · arrêté')
     }
@@ -778,7 +820,7 @@ export const register: Register = on => {
       await $.store.set(m[1]!, oui)
       await ecrireMaintenant($)
     }
-    return { text: `pilote ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt : touche Échap pendant qu'il agit.`, isTextDisplayOnly: true as const }
+    return { text: `Pilote 2.5.0 · ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt : touche Échap pendant qu'il agit.`, isTextDisplayOnly: true as const }
   })
 
   on('tool.call', { tool: 'mcp__pilote__faire' }, async ($, e) => {
@@ -786,14 +828,17 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: 'mcp__pilote__ecran' }, async ($, e) => {
+    if (!P.actif) return refus(new Error('Pilote arrêté. Utilise /pilote on pour le réactiver.'))
     try { return await outil_ecran($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
   })
 
   on('tool.call', { tool: 'mcp__pilote__elements' }, async ($, e) => {
+    if (!P.actif) return refus(new Error('Pilote arrêté. Utilise /pilote on pour le réactiver.'))
     try { return await outil_elements($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
   })
 
   on('tool.call', { tool: 'mcp__pilote__lire' }, async ($, e) => {
+    if (!P.actif) return refus(new Error('Pilote arrêté. Utilise /pilote on pour le réactiver.'))
     try { return await outil_lire($, e as unknown as Record<string, unknown>) } catch (err) { return refus(err) }
   })
 
@@ -818,7 +863,7 @@ async function oublierAgentsFinis($: $) {
   for (const id of [...P.agents]) {
     const a = liste.find(x => x.id === id)
     const fini = a ? ['completed', 'failed', 'killed'].includes(a.status) : t - (P.agentsDepuis.get(id) ?? t) > 60000
-    if (fini) { P.agents.delete(id); P.agentsPilote.delete(id); P.agentsDepuis.delete(id) }
+    if (fini) { P.vues.delete(id); P.agents.delete(id); P.agentsPilote.delete(id); P.agentsDepuis.delete(id) }
   }
 }
 
@@ -1025,7 +1070,24 @@ const REGLE = [
 ].join(' ')
 const REGLE_CHEF = 'Tu aides un pilote d’ordinateur rapide mais peu réfléchi, qui est bloqué. Tu reçois le but, son journal et l’écran. Réponds en 4 lignes courtes au plus, en consignes concrètes : quoi faire maintenant, comment savoir que c’est réussi, quoi éviter. Ne lui fais JAMAIS refaire un geste qui engage déjà fait (réserver, payer, envoyer, supprimer) : dis-lui de vérifier autrement ou de s’arrêter. Si le but est impossible sans l’utilisateur, réponds : ARRET puis la raison.'
 // noms de boutons qui engagent : interdits sans accord (GRAVE), jamais refaits sur la même page (UNE_FOIS)
-const GRAVE = /\b(payer|paiement|acheter|achat|commander|envoyer|publier|poster|tweeter|supprimer|effacer|vider|desinstaller|formater|reinitialiser|virement|signer|souscrire|abonner|resilier|send|buy|pay|purchase|place order|checkout|delete|erase|publish|post|uninstall|subscribe)\b/
+// L'accord donné pour une famille d'actions ne vaut pas pour les autres.
+const ENGAGEMENTS = [
+  /\b(payer|paie[rz]?|paiement|acheter|achete[rz]?|achat|commander|commande[rz]?|virement|buy|pay|purchase|place order|checkout)\b/,
+  /\b(envoyer|envoie[rz]?|envoi|send)\b/,
+  /\b(publier|publie[rz]?|publication|poster|poste[rz]?|tweeter|publish|post)\b/,
+  /\b(supprimer|supprime[rz]?|suppression|effacer|efface[rz]?|vider|vide[rz]?|delete|erase)\b/,
+  /\b(installer|installe[rz]?|installation|install)\b/,
+  /\b(desinstaller|desinstalle[rz]?|desinstallation|uninstall)\b/,
+  /\b(formater|formatage|format)\b/, /\b(reinitialiser|reinitialisation|reset)\b/,
+  /\b(signer|signature|sign)\b/, /\b(souscrire|abonner|abonnement|subscribe)\b/,
+  /\b(resilier|resiliation|unsubscribe)\b/
+]
+const GRAVE = new RegExp(ENGAGEMENTS.map(r => r.source).join('|'))
+export function autorisationPour(bouton: string, accord: string): boolean {
+  const cible = sansAccents(bouton), a = sansAccents(accord)
+  if (!a || /\b(non|ne|n'|pas|sans|sauf|jamais|interdit|aucun|aucune|no|not|never|without|don't|do not)\b/.test(a.replace(/’/g,"'"))) return false
+  return GRAVE.test(cible) && ENGAGEMENTS.every(r => !r.test(cible) || r.test(a))
+}
 const UNE_FOIS = new RegExp(GRAVE.source + '|' + /\b(reserver|reservation|confirmer|valider|option|inscrire|postuler|confirm|submit|book|apply)\b/.source)
 // le clavier aussi engage : Entrée envoie dans une messagerie, Suppr efface dans l'Explorateur
 const MESSAGERIE = /\b(discord|whatsapp|messenger|telegram|signal|gmail|outlook|boite de reception|inbox|teams|slack|instagram|snapchat|linkedin|sms|messages?|mail)\b/
@@ -1036,9 +1098,25 @@ const lireGeste = (l: string): Geste => {
   const mot = l.split(/\s/)[0]!, reste = l.slice(mot.length)
   return { l, mot, txt: /["«“]\s?([\s\S]*?)\s?["»”]?\s*$/.exec(reste)?.[1] ?? '', n: [...l.replace(/["«“][\s\S]*$/, '').matchAll(/-?\d+(?:\.\d+)?/g)].map(m => Number(m[0])), suite: reste.replace(/^[\s:"«“]+|["»”\s]+$/g, '') }
 }
-const nu = (t: string) => sansAccents(t).replace(/[^a-z0-9]/g, '')
-// ce champ contient-il bien ce qu'on y a écrit ? (la page peut remettre en forme : espaces, tirets, majuscules)
-const bienEcrit = (voulu: string, lu: string, liste: boolean) => nu(voulu) ? (liste ? nu(lu).includes(nu(voulu)) : nu(lu) === nu(voulu)) : lu.trim() === voulu.trim()
+// Conserver la ponctuation, les accents et les signes, notamment dans les
+// montants et les adresses. Une option doit correspondre en entier.
+export function bienEcrit(voulu: string, lu: string, liste: boolean): boolean {
+  const normaliser = (t: string) => t.normalize('NFC').trim().replace(/\s+/g,' ')
+  const a = normaliser(voulu), b = normaliser(lu)
+  if (a === b) return true
+  if (liste) return a.toLowerCase() === b.toLowerCase()
+  const tel = (s: string) => /^\+?[\d ()-]+$/.test(s) && s.replace(/\D/g,'').length >= 9
+  return tel(a) && tel(b) && a.replace(/[ ()-]/g,'') === b.replace(/[ ()-]/g,'')
+}
+
+// Ne jamais rabattre une cible hors image sur le bouton au bord de l'écran.
+export function gesteValide(l: string, w: number, h: number): boolean {
+  const { mot, n, txt } = lireGeste(l)
+  if (/^(texte|remplacer|choisir|ecrire)$/.test(mot) && !txt) return false
+  if (!/^(clic|double|droit|texte|remplacer|choisir|defiler|glisser|zoom)$/.test(mot)) return true
+  const p = (i: number) => n[i]! >= 0 && n[i]! < w && n[i+1]! >= 0 && n[i+1]! < h
+  return p(0) && (mot === 'glisser' ? n.length === 4 && p(2) : n.length === 2 || (mot === 'defiler' && n.length === 3))
+}
 
 async function serveurPret($: $) {
   await compiler($)
@@ -1056,45 +1134,55 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
   const t0 = await $.clock.now()
   const id = `faire-${t0}`, image = `${P.dossier}/faire-${P.conv ? `c${P.conv}` : P.port}.jpg`
   const J: string[] = [], engages: { nom: string; lignes: Set<string> }[] = []
-  let fin = '', reussi = false, consigne = '', gestes = 0, tours = 0, chefs = 0, sans = 0, illisibles = 0, dit_ = 0, sansEffet = false
+  let fin = '', reussi = false, consigne = '', gestes = 0, tours = 0, chefs = 0, sans = 0, illisibles = 0, cadre = '', sansEffet = false
   let zone: [number, number, number, number] | undefined
   let c: Carte = { ox: 0, oy: 0, echelle: 1, iw: 0, ih: 0 }
-  // où passe le temps, tour par tour : gardé dans faire-dernier.json pour comprendre une lenteur sans rien relancer
-  const T = { voir: 0, penser: 0, garde: 0, gestes: 0 }, detail: string[] = []
+  // Le diagnostic local ne contient ni consigne, ni titre, ni texte saisi.
+  const usage = { entree: 0, lecture: 0, ecriture: 0, sortie: 0, images: 0, identiques: 0, inconnus: 0 }
+  let sansAction = '', blocages = 0
+  const T = { voir: 0, penser: 0, garde: 0, gestes: 0 }
   const compte = async <R>(quoi: keyof typeof T, fait: () => Promise<R>, nom = ''): Promise<R> => {
     const d = await $.clock.now()
-    try { return await fait() } finally { const ms = (await $.clock.now()) - d; T[quoi] += ms; detail.push(`${quoi} ${ms} ms${nom ? ` : ${nom}` : ''}`) }
+    try { return await fait() } finally { const ms = (await $.clock.now()) - d; T[quoi] += ms }
   }
   const reelF = (x: number, y: number) => ({ x: Math.round(c.ox + Math.min(Math.max(x, 0), c.iw - 1) * c.echelle), y: Math.round(c.oy + Math.min(Math.max(y, 0), c.ih - 1) * c.echelle) })
   const penser = async (fil: string, modele: string, effort: string, regle: string, texte: string) => {
     for (let essai = 0; ; essai++) {
-      const r = await compte('penser', () => exe($, ['penser', fil, modele, effort, b64(regle), b64(texte), image, 60000], 90000), modele)
-      if (r.ok) { dit_ += r.sortie ?? 0; return r.texte ?? '' }
+      const r = await compte('penser', () => exe($, ['penser', fil, modele, effort, b64(regle), b64(texte), image, 60000, cadre], 90000), modele)
+      if (r.ok) {
+        for (const k of ['entree','lecture','ecriture','sortie'] as const) usage[k] += r[k] ?? 0
+        usage[r.identique ? 'identiques' : 'images']++
+        if (!r.connue) usage.inconnus++
+        return r.texte ?? ''
+      }
+      usage.inconnus++
       if (await stoppeParEchap($)) throw new Error(ECHAP)
-      if (essai) throw new Error(r.erreur ?? 'le modèle ne répond pas')
+      // Un nouveau processus ne connaît plus la tâche ni les gestes déjà faits.
+      if (essai || tours > 1) throw new Error(r.erreur ?? 'le modèle ne répond pas')
     }
   }
   const page = async () => new Set(((await lireTexte($).catch(() => undefined))?.lignes ?? []).map(l => sansAccents(l[0])).filter(l => l.length > 2))
   // le bouton visé engage-t-il l'utilisateur ? renvoie un refus à expliquer au petit, ou rien
-  const garde = async (p: { x: number; y: number }, autre: boolean): Promise<{ nom: string; refus?: string; type?: string }> => {
+  const garde = async (p: { x: number; y: number }, autre: boolean, double = false): Promise<{ nom: string; refus?: string; type?: string }> => {
     const s = await exe($, ['sous', p.x, p.y]).catch(() => undefined)
     let nom = s?.nom ?? ''
     if (!nom) nom = ((await exe($, ['mot', p.x, p.y]).catch(() => undefined))?.nom ?? '').slice(0, 80)
     const n = sansAccents(nom)
-    if (nom.length > 60 || s?.type === 'champ' || !UNE_FOIS.test(n)) return { nom, type: s?.type }
-    if (GRAVE.test(n) && !autorise) return { nom, refus: `« ${court(nom, 50)} » engage l’utilisateur et rien n’est autorisé : si ce clic est nécessaire au but, réponds arret en disant ce qu’il reste à confirmer ; sinon prends un autre chemin.` }
+    if (s?.type === 'champ' || !UNE_FOIS.test(n)) return { nom, type: s?.type }
+    if (GRAVE.test(n) && !autorisationPour(n, autorise)) return { nom, refus: `« ${court(nom, 50)} » engage l’utilisateur sans accord correspondant : si ce clic est nécessaire au but, réponds arret en disant ce qu’il reste à confirmer ; sinon prends un autre chemin.` }
+    if (double) return { nom, refus: 'Double-clic refusé sur un bouton de validation. Utilise un seul clic si autorisé.' }
     const lignes = await page()
-    const pareille = engages.find(g => g.nom === n && [...g.lignes].filter(l => lignes.has(l)).length >= 0.85 * Math.max(1, Math.min(g.lignes.size, lignes.size)))
+    const pareille = engages.find(g => g.nom === n && ((GRAVE.test(n) && (!g.lignes.size || !lignes.size)) || [...g.lignes].filter(l => lignes.has(l)).length >= 0.85 * Math.max(1, Math.min(g.lignes.size, lignes.size))))
+    if (pareille && GRAVE.test(n)) return { nom, refus: 'Geste déjà effectué, risque de doublon. Vérifie le résultat sans recommencer.' }
     if (pareille && !autre) return { nom, refus: `« ${court(nom, 50)} » a DÉJÀ été cliqué sur cette même page : le refaire risque un doublon. Vérifie autrement, ou arret en l’expliquant. Seulement si c’est pour un AUTRE élément : refais le geste en ajoutant le mot autre à la fin.` }
     engages.push({ nom: n, lignes })
     return { nom }
   }
   const gardeClavier = async (touches: string): Promise<string | undefined> => {
-    if (autorise) return
-    if (/(^|[\s+])(delete|del|suppr)\b/i.test(touches)) return 'la touche Suppr peut effacer quelque chose et rien n’est autorisé : dans un champ, utilise backspace ; sinon arret.'
+    if (!autorisationPour('supprimer', autorise) && /(^|[\s+])(delete|del|suppr)\b/i.test(touches)) return 'la touche Suppr peut effacer quelque chose sans accord correspondant : dans un champ, utilise backspace ; sinon arret.'
     if (!/(^|[\s+])(enter|entree|entrée|return)\b|\\n/i.test(touches)) return
     const t = (await exe($, ['titre']).catch(() => undefined))?.titre ?? ''
-    if (MESSAGERIE.test(sansAccents(t))) return `Entrée dans « ${court(t, 50)} » peut ENVOYER un message et rien n’est autorisé : pour choisir un résultat, clique dessus ; si l’envoi est nécessaire au but, réponds arret en disant ce qu’il reste à confirmer.`
+    if (!autorisationPour('envoyer', autorise) && MESSAGERIE.test(sansAccents(t))) return `Entrée dans « ${court(t, 50)} » peut ENVOYER un message sans accord correspondant : pour choisir un résultat, clique dessus ; si l’envoi est nécessaire au but, réponds arret en disant ce qu’il reste à confirmer.`
   }
   // agit, attend que l'écran se calme, et note ce qui s'est passé ; vrai = l'écran a beaucoup changé, il faut le revoir
   // doux : un geste qui ne fait rien charger (écrire, Échap, cocher) n'a pas à attendre l'écran
@@ -1139,9 +1227,9 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
         for (const q of pas) {
           if (q.etat !== 1 || !q.voulu || q.mot === 'clic') continue
           let s = await sous(q)
-          const bon = () => s.secret || (s.valeur !== undefined && bienEcrit(q.voulu, s.valeur, q.mot === 'choisir'))
+          const bon = () => (q.s.secret && s.secret) || (!s.secret && !q.s.secret && s.valeur !== undefined && bienEcrit(q.voulu, s.valeur, q.mot === 'choisir'))
           for (let k = 0; k < 8 && !bon(); k++) { await pause($, 40); s = await sous(q) }
-          if (!bon()) { q.etat = 2; faux.push(`« ${nom(q)} » ${s.valeur === undefined ? 'n’est plus lisible à sa place' : s.valeur ? `contient « ${court(s.valeur, 40)} » au lieu de « ${court(q.voulu, 40)} »` : 'est resté vide'}`) }
+          if (!bon()) { q.etat = 2; faux.push(`« ${nom(q)} » ${s.secret || q.s.secret || s.valeur === undefined ? 'n’est plus lisible à sa place' : s.valeur ? `contient « ${court(s.valeur, 40)} » au lieu de « ${court(q.voulu, 40)} »` : 'est resté vide'}`) }
         }
         if (faux.length) await montrer()
         return faux
@@ -1151,11 +1239,11 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
       for (const [i, q] of pas.entries()) {
         if (await stoppeParEchap($)) { resume(); return -1 }
         const s = i ? await sous(q) : q.s
-        if (s.type !== q.s.type || (clavier && s.nom !== q.s.nom) || !s.rect || s.rect.some((v, k) => Math.abs(v - q.s.rect![k]!) > 8)) { q.etat = 2; await montrer(); resume(); const faux = await relire(); J.push(`arrêté avant « ${nom(q)} » : la page a bougé${faux.length ? ` ; à corriger : ${faux.join(' ; ')}` : ''}`); return -1 }
+        if (s.type !== q.s.type || (q.s.nom && s.nom !== q.s.nom) || !!s.secret !== !!q.s.secret || !s.rect || s.rect.some((v, k) => Math.abs(v - q.s.rect![k]!) > 8)) { q.etat = 2; await montrer(); resume(); const faux = await relire(); J.push(`arrêté avant « ${nom(q)} » : la page a bougé${faux.length ? ` ; à corriger : ${faux.join(' ; ')}` : ''}`); return -1 }
         void signaler($, q.mot === 'clic' ? phraseSouris('clic', nom(q)) : q.mot === 'choisir' ? `Je choisis « ${court(q.voulu, 30)} » dans « ${nom(q)} »` : `J’écris « ${q.s.secret ? '••••' : court(q.voulu, 40)} » dans « ${nom(q)} »`)
         const engage = !champ(q.s) && !(clavier && i < pas.length - 1), entree = /\\n\s*$/.test(q.txt)
         if (!engage) {
-          if (q.mot === 'choisir' || (q.mot !== 'clic' && q.s.type === 'liste')) { await choisir(q.p, q.voulu); faitsNoms.push(`${nom(q)} = ${court(q.voulu, 30)}`) }
+          if (q.mot === 'choisir' || (q.mot !== 'clic' && q.s.type === 'liste')) { await choisir(q.p, q.voulu); faitsNoms.push(`${nom(q)} = ${q.s.secret ? '••••' : court(q.voulu, 30)}`) }
           else if (q.mot === 'clic') {
             if (s.couvert) await exe($, ['degager', q.p.x, q.p.y])
             await compte('gestes', () => agir($, ['clic', q.p.x, q.p.y, 'gauche', 1]), nom(q)); gestes++
@@ -1165,7 +1253,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
           } else {
             if (q.mot === 'remplacer' && q.s.rect![3] > 200) { J.push(`remplacer refusé sur « ${nom(q)} » : c’est un grand texte, pas un petit champ`); q.etat = 2; await montrer(); resume(); return -1 }
             await compte('gestes', () => agir($, ['remplir', q.p.x, q.p.y, q.mot === 'remplacer' ? 1 : 0, b64(q.voulu)]), nom(q)); gestes++
-            faitsNoms.push(`${nom(q)} = ${court(q.voulu, 30)}`)
+            faitsNoms.push(`${nom(q)} = ${q.s.secret ? '••••' : court(q.voulu, 30)}`)
           }
           q.etat = 1; await montrer()
           if (!entree) continue
@@ -1186,25 +1274,39 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
       const faux = await relire(); resume()
       if (faux.length) { J.push(`à corriger : ${faux.join(' ; ')}`); return -1 }
       return pas.length
-    } finally { P.enLot = false; await montrer(true); sans = 0 }
+    } finally { P.enLot = false; await montrer(true) }
   }
   const f = await focus($, e.fenetre)
   void lancerOverlay($).catch(() => {})   // une autre conversation a pu garder une ancienne version de l'affichage
   try {
     while (!fin) {
-      if (tours++ >= MODES.limiteTours || (await $.clock.now()) - t0 > MODES.limiteMs) { fin = 'trop long : je m’arrête là'; break }
+      if (tours >= MODES.limiteTours || (await $.clock.now()) - t0 > MODES.limiteMs) { fin = 'trop long : je m’arrête là'; break }
       if (await stoppeParEchap($)) { fin = ECHAP; break }
+      tours++
       const v = await compte('voir', () => exe($, ['capture', image, LARGE, 0, 0, ...(zone ?? [])]))
       if (!v.ok) throw new Error(v.erreur ?? 'capture impossible')
       c = { ox: v.ox!, oy: v.oy!, echelle: v.echelle!, iw: v.iw!, ih: v.ih! }
+      cadre = b64(JSON.stringify([v.titre ?? '', c, zone ?? null]))
       const rep = await penser(id, 'sonnet', 'low', REGLE, [
         tours === 1 ? `But : ${but}\nAutorisé : ${autorise || 'rien qui engage l’utilisateur'}` : '',
         consigne ? `Conseil de ton collègue : ${consigne}` : '',
         J.length ? `Résultats : ${J.slice(-4).join(' ; ')}` : '',
         `${zone ? 'Zone AGRANDIE' : 'Écran'} ${c.iw}x${c.ih}. Fenêtre active : « ${court(v.titre ?? '', 80)} ».`].filter(Boolean).join('\n'))
-      detail.push(`→ ${court(rep.replace(/\n/g, ' | '), 200)}`)
       consigne = ''; zone = undefined
-      const lignes = rep.replace(/`/g, '').split('\n').map(l => l.trim()).filter(l => MOTS_GESTES.test(l))
+      const lignes = rep.split('\n').map(l => l.trim().replace(/^`(.*)`$/, '$1')).filter(l => MOTS_GESTES.test(l))
+      // Ne pas répéter indéfiniment une proposition qui n'a déclenché
+      // aucun geste. Les attentes explicites et les zooms restent possibles.
+      const cle = JSON.stringify([cadre, gestes, lignes])
+      if (cle === sansAction && ++blocages >= 2) {
+        fin = 'Même action proposée trois fois sans progression. ' + court(J[J.length-1] ?? '',120)
+        break
+      }
+      if (cle !== sansAction) blocages = 0
+      sansAction = lignes.some(l => /^(attendre|zoom|fenetre|bloque)\b/.test(l)) ? '' : cle
+      if (lignes.slice(0,16).some(l => !gesteValide(l,c.iw,c.ih))) {
+        J.push('Série ignorée. Vérifie le texte et les coordonnées sur cette image avant de réessayer.')
+        continue
+      }
       let aide = ''
       if (!lignes.length) { J.push(`ta réponse « ${court(rep, 120)} » n’est pas un geste`); if (++illisibles >= 2) aide = court(rep, 300) } else illisibles = 0
       // plusieurs gestes sur des champs déjà visibles : d'un trait, un viseur sur chacun
@@ -1212,8 +1314,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
       const champs = lignes.filter((x, k) => !(/^touches\s+(escape|esc|échap|echap|tab)$/i.test(x) && lignes.slice(k + 1).some(y => /^(texte|remplacer|choisir|clic)\b/.test(y))))
       const prevus = champs.slice(0, 14).map(lireGeste), fin_ = prevus.findIndex(g => !/^(texte|remplacer|choisir|clic)$/.test(g.mot) || g.n.length < 2)
       const faits = await dunTrait(fin_ < 0 ? prevus : prevus.slice(0, fin_))
-      if (faits < 0) continue
-      const suivies = (faits ? champs : lignes).slice(0, 16)
+      const suivies = faits < 0 ? [] : (faits ? champs : lignes).slice(0, 16)
       for (const [i, l] of suivies.entries()) {
         if (i < faits) continue
         const { mot, txt, n, suite } = lireGeste(l); dernier = /^fini\b/.test(suivies[i + 1] ?? '')
@@ -1227,7 +1328,7 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
           if (!/^(https?:\/\/|ms-settings:)[^\s"'<>|^`]+$/i.test(u)) { J.push('adresse refusée : https:// ou ms-settings: seulement'); break }
           try { await compte('gestes', () => agir($, ['adresse', b64(u)], 4000), 'adresse'); J.push('adresse ouverte'); sans = 0 } catch (err) { J.push(`adresse : ${court(String(err), 160)}`) } gestes++; break
         }
-        if (mot === 'ecrire') { const non = await gardeClavier(/\\n/.test(txt) ? '\\n' : ''); if (non) { J.push(non); break }; dit(`J'écris « ${court(txt, 30)} »`); await geste(`ecrire "${court(txt, 40)}"`, ['texte', b64(txt.replace(/\\n/g, '\n'))], !/\\n/.test(txt)); continue }
+        if (mot === 'ecrire') { const non = await gardeClavier(/\\n/.test(txt) ? '\\n' : ''); if (non) { J.push(non); break }; dit("J’écris dans le champ"); await geste(`texte saisi`, ['texte', b64(txt.replace(/\\n/g, '\n'))], !/\\n/.test(txt)); continue }
         if (mot === 'touches') {
           let k = ''; try { k = combos(suite.replace(/\s*\+\s*/g, '+')) } catch (err) { J.push(String(err)); break }
           const non = await gardeClavier(suite); if (non) { J.push(non); break }
@@ -1247,19 +1348,20 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
         // clic, double, droit, texte, remplacer
         if (mot === 'choisir') { await choisir(p, txt); J.push(`choisi « ${court(txt, 30)} »`); break }
         if (/^(texte|remplacer)$/.test(mot)) { const non = await gardeClavier(/\\n/.test(txt) ? '\\n' : ''); if (non) { J.push(non); break } }
-        const g: { nom: string; refus?: string; type?: string } = mot === 'droit' ? { nom: '' } : await compte('garde', () => garde(p, /\bautre\s*$/.test(l)))
+        const g: { nom: string; refus?: string; type?: string } = mot === 'droit' ? { nom: '' } : await compte('garde', () => garde(p, /\bautre\s*$/.test(l), mot === 'double'))
         if (g.refus) { J.push(g.refus); break }
         const nom = g.nom ? ` sur « ${court(g.nom, 40)} »` : ` ${n[0]},${n[1]}`
         dit(phraseSouris(mot === 'double' ? 'double' : mot === 'droit' ? 'droit' : 'clic', g.nom || 'ça'))
         if (mot === 'texte' || mot === 'remplacer') {   // champ que Windows ne reconnaît pas : un clic, puis tout le texte d'un bloc
-          dit(`J'écris « ${court(txt, 30)} »`)
-          await geste(`ecrit "${court(txt, 40)}"${nom}`, ['remplir', p.x, p.y, mot === 'remplacer' ? 1 : 0, b64(txt.replace(/\\n/g, '\n'))], !/\\n/.test(txt)); continue
+          dit("J’écris dans le champ")
+          await geste(`texte saisi${nom}`, ['remplir', p.x, p.y, mot === 'remplacer' ? 1 : 0, b64(txt.replace(/\\n/g, '\n'))], !/\\n/.test(txt)); continue
         }
         const gros = await geste(`${mot}${nom}`, ['clic', p.x, p.y, mot === 'droit' ? 'droit' : 'gauche', mot === 'double' ? 2 : 1], mot === 'clic' && /^(champ|case|radio)$/.test(g.type ?? ''))
         if (gros) break
       }
       if (!fin && (aide || sans >= 3)) {
-        if (chefs++ >= MODES.chefs) { fin = aide || 'les gestes n’ont plus d’effet'; break }
+        if (chefs >= MODES.chefs) { fin = aide || 'les gestes n’ont plus d’effet'; break }
+        chefs++
         $.ui.status('pilote · demande de l’aide')
         consigne = await penser(`${id}-chef`, 'opus', 'medium', REGLE_CHEF, `But : ${but}\nAutorisé : ${autorise || 'rien qui engage l’utilisateur'}\nJournal :\n${J.slice(-25).join('\n')}\nProblème : ${aide || 'les derniers gestes n’ont aucun effet'}\nÉcran ${c.iw}x${c.ih} :`)
         if (/^\W*ARR[EÊ]T/.test(consigne)) fin = consigne.replace(/^\W*ARR[EÊ]T\W*/, '')
@@ -1267,10 +1369,10 @@ async function outil_faire($: $, e: Record<string, unknown>): Promise<{ result: 
       }
     }
   } finally {
-    void exe($, ['oublier', id]).then(() => exe($, ['oublier', `${id}-chef`])).then(() => exe($, ['chauffer', 'sonnet', 'low', b64(REGLE)])).catch(() => {})
+    if (P.port) void exe($, ['oublier', id]).then(() => exe($, ['oublier', `${id}-chef`])).then(() => exe($, ['chauffer', 'sonnet', 'low', b64(REGLE)])).catch(() => {})
   }
   const s = Math.round(((await $.clock.now()) - t0) / 100) / 10
   $.ui.status(`pilote · ${reussi ? 'fait' : 'arrêté'} en ${s} s`)
-  void $.fs.write(`${P.dossier}/faire-dernier.json`, JSON.stringify({ but, s, tours, gestes, chefs, reussi, fin, T, detail }, null, 1)).catch(() => {})
-  return { result: [{ type: 'text', text: `${f}${reussi ? 'FAIT' : 'PAS TERMINÉ'} en ${s} s (${gestes} gestes, ${tours} tours${chefs ? `, aide d’Opus ${chefs} fois` : ''}, ${dit_} tokens) : ${fin}\n${reussi ? 'Gestes' : 'Journal'} : ${J.slice(reussi ? -6 : -14).join(' ; ')}` }] }
+  void $.fs.write(`${P.dossier}/faire-dernier.json`, JSON.stringify({ s, tours, gestes, chefs, reussi, T, usage }, null, 1)).catch(() => {})
+  return { result: [{ type: 'text', text: `${f}${reussi ? 'FAIT' : 'PAS TERMINÉ'} en ${s} s (${gestes} gestes, ${tours} tours${chefs ? `, aide d’Opus ${chefs} fois` : ''}, ${usage.entree + usage.ecriture} entrée, ${usage.lecture} cache lu, ${usage.sortie} sortie${usage.inconnus ? ', mesure partielle' : ''}) : ${fin}\n${reussi ? 'Gestes' : 'Journal'} : ${J.slice(reussi ? -6 : -14).join(' ; ')}` }] }
 }

@@ -6,11 +6,11 @@ const plein = () => corps.classList.contains('plein')
 
 // ───────────────── ce que Claude envoie ─────────────────
 const ERREURS = [
-  [/usage limit|limite|rate.?limit|429/i, 'Ta limite Claude est atteinte.', 'Elle se recharge toute seule. L’heure est dans « restants », en bas.'],
-  [/connecte d'abord|login|401|auth/i, 'Ton compte Claude n’est pas connecté.', 'Connecte-le une fois, puis recommence.'],
+  [/usage limit|limite|rate.?limit|429/i, 'Ta limite Claude est atteinte.', 'Elle se recharge toute seule. L’heure est dans « restants », en bas. Tu peux changer de compte pour ouvrir une autre conversation.', true],
+  [/connecte d'abord|login|401|auth/i, 'Ton compte Claude n’est pas connecté.', 'Connecte-le une fois, puis recommence.', true],
   [/network|réseau|ENOTFOUND|fetch|timeout|internet/i, 'Je n’arrive pas à joindre Claude.', 'Vérifie ta connexion internet, puis réessaie.'],
 ]
-const erreurClaire = t => { const e = ERREURS.find(x => x[0].test(t)); return e ? [e[1], e[2], t] : ['Je me suis arrêté en route.', 'Touche « Réessayer » pour relancer ta demande.', t] }
+const erreurClaire = t => { const e = ERREURS.find(x => x[0].test(t)); return e ? [e[1], e[2], t, !!e[3]] : ['Je me suis arrêté en route.', 'Touche « Réessayer » pour relancer ta demande.', t] }
 
 // chaque évènement dit sa conversation : il va dans sa fenêtre, même si tu écris dans une autre
 B.sur('claude', m => {
@@ -171,6 +171,7 @@ function toutArreter() {
 function arreterDerriere() { F.finsAttendues++; B.arreter(F.id); F.derriere = []; for (const t of tours) for (const w of t.travaux) if (!w.fin) { w.fin = Date.now(); w.derriere = false; w.coupe = true } redessinerTout() }
 window.envoyerTexte = t => { saisie.value = t; envoyer() }
 function envoyer() {
+  if (basculeCompte) { avis('Changement de compte en cours…'); return }
   const ecrit = saisie.value.trim()
   if (corps.dataset.vue === 'conversations') { const p = $('#liste-conv .conv'); if (p) p.click(); return }
   // Claude travaille et tu as écrit quelque chose : ça s'ajoute à son travail, rien n'est coupé
@@ -194,7 +195,7 @@ $('#micro').onclick = () => window.dispatchEvent(new Event('parler'))
 // ───────── demandes précédentes : ↑ / ↓ ─────────
 let demandes = [], rappel = -1, brouillon = ''
 function noterDemande(t) { B.demande(t); demandes = [t, ...demandes.filter(x => x !== t)]; rappel = -1 }
-B.historique().then(h => { if (h) demandes = h.demandes || [] })
+B.historique().then(h => { if (h && !versionProfil) demandes = h.demandes || [] })
 saisie.addEventListener('input', () => { rappel = -1; majEnvoyer(); if (corps.dataset.vue === 'conversations') listeConversations() })
 saisie.addEventListener('keydown', e => {
   if (e.key === 'Backspace' && !saisie.value && fichiers.length) { $('#pieces .piece:last-child button').click(); return }
@@ -270,7 +271,9 @@ function ligneConversation(c, i) {
 // accueil du plein écran : les trois dernières conversations, celles qui t'attendent d'abord
 async function accueil() {
   if (active.tours.length || !plein()) return
-  histo = await B.historique() || histo
+  const generation = versionProfil, historique = await B.historique()
+  if (generation !== versionProfil) return
+  histo = historique || histo
   const l = [...histo.conversations].slice(0, 12).sort((a, b) => (!!b.attend - !!a.attend) || b.maj - a.maj).slice(0, 3)
   $('#reprendre').replaceChildren(...l.map((c, i) => { const b = ligneConversation(c, i); if (jourDe(c.maj) !== 'Aujourd’hui') b.querySelector('time').textContent = jourDe(c.maj) === 'Hier' ? 'hier' : heure(c.maj); return b }))
 }
@@ -285,7 +288,7 @@ async function ouvrirConversation(cle, cote) {
   if (deja && deja.tours.length) { saisie.value = ''; montrerVue(null); activer(deja); return }
   if (cote ? tours.length : occupe || F.derriere.length) { saisie.value = ''; montrerVue(null); if (!ouvrirACote()) return }
   VOIX.stop()
-  const W = active, c = await B.conversation(W.id, cle); if (!c) return
+  const generation = versionProfil, W = active, c = await B.conversation(W.id, cle); if (!c || generation !== versionProfil) return
   avec(W, () => {
     viderFil()
     for (const e of c.echanges) {
@@ -314,13 +317,19 @@ async function montrerVue(v) {
   if (v === corps.dataset.vue) v = null
   if (corps.dataset.vue === 'conversations' && v !== 'conversations') saisie.value = ''
   corps.dataset.vue = v || ''; corps.classList.toggle('vue-ouverte', !!v)
-  $('#conversations').hidden = v !== 'conversations'; $('#reglages').hidden = v !== 'reglages'
+  $('#conversations').hidden = v !== 'conversations'; $('#reglages').hidden = v !== 'reglages'; $('#comptes').hidden = v !== 'comptes'
+  for (const b of document.querySelectorAll('.raccourci-compte')) { b.classList.toggle('fort', v === 'comptes'); b.setAttribute('aria-expanded', String(v === 'comptes')) }
+  if (v === 'comptes') { $('#comptes').scrollTop = 0; lireComptes() }
   for (const b of document.querySelectorAll('[data-action=conversations], [data-action=reglages]')) b.classList.toggle('fort', b.dataset.action === v)
-  if (v === 'reglages') peindreReglages(await B.config())
-  if (v === 'conversations') { histo = await B.historique() || histo; demandes = histo.demandes || demandes; listeConversations() }
+  if (v === 'reglages') { lireComptes(); peindreReglages(await B.config()) }
+  if (v === 'conversations') {
+    const generation = versionProfil, h = await B.historique()
+    if (generation !== versionProfil || corps.dataset.vue !== v) return
+    histo = h || histo; demandes = histo.demandes || demandes; listeConversations()
+  }
   if (fenetres.length > 1) dessinerSuivi()                                // côte à côte : la vue prend la place, puis la rend
   if (!v) requestAnimationFrame(() => suivreBas(true))
-  saisie.focus()
+  if (v === 'comptes') $('#titre-comptes').focus(); else saisie.focus()
 }
 
 // ───────────────── petit mode / plein écran ─────────────────
@@ -348,6 +357,20 @@ let restants = '', restantsLong = ''
 const ACTIONS = {
   conversations: () => montrerVue('conversations'), reglages: () => montrerVue('reglages'), 'fermer-vue': () => montrerVue(null),
   nouvelle: () => nouvelleConversation(), cote: ouvrirACote, ensemble: coteACote, direct: revenirDirect, taille: () => changerTaille(),
+  comptes: () => {
+    const carte = $('#connexion')
+    if (!carte.classList.contains('cachee')) {
+      if (['deconnecte','bienvenue','ajout-rate'].includes(carte.dataset.etat)) $('#cx-comptes').click()
+      else if (!$('#cx-annuler').hidden) $('#cx-annuler').focus()
+      return
+    }
+    montrerVue('comptes')
+  },
+  'ajouter-compte': async () => {
+    if (basculeCompte) return
+    montrerVue(null)
+    try { await B.compteAjouter() } catch { avis('Impossible d’ouvrir la connexion Claude. Réessaie.') }
+  },
   limites: () => { B.usage(); document.querySelectorAll('.limite').forEach(b => { const long = b.dataset.long = b.dataset.long ? '' : '1'; b.textContent = long ? restantsLong : restants }) },
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-action]'); if (b) ACTIONS[b.dataset.action]() })
@@ -373,6 +396,88 @@ function listeVoix(liste, choisie) {
   }
 }
 const lier = (id, v, f) => { const e = $(id); e.checked = v; e.onchange = () => f(e.checked) }
+// Les profils sont isolés dans Claude Code. Une bascule ne rejoue jamais une demande.
+let comptes = [], basculeCompte = false, lectureComptes = 0, versionProfil = 0
+function etatComptes(t) {
+  const etat = $('#etat-comptes')
+  etat.textContent = t; etat.hidden = !t
+}
+function occuperComptes(v) {
+  basculeCompte = v
+  $('#comptes').setAttribute('aria-busy', String(v))
+  for (const b of document.querySelectorAll('#liste-comptes button, [data-action=ajouter-compte]')) b.disabled = v
+}
+async function lireComptes() {
+  const n = ++lectureComptes
+  if (!basculeCompte) etatComptes(comptes.length ? '' : 'Lecture des comptes…')
+  try {
+    const l = await B.comptes()
+    if (n === lectureComptes) { peindreComptes(l); if (!basculeCompte) etatComptes('') }
+  } catch { if (n === lectureComptes) etatComptes('Comptes indisponibles. Ferme ce panneau et réessaie.') }
+}
+async function changerCompte(id) {
+  if (basculeCompte) return
+  if (fenetres.some(w => w.occupe || w.derriere.length)) { etatComptes('Attends la fin du travail en cours pour changer de compte.'); return }
+  if (fichiers.length || selection || saisie.value.trim() || fenetres.some(w => w !== active && w.brouillon.trim())) {
+    etatComptes('Garde ou efface ton brouillon et retire les pièces jointes avant de changer de compte.'); return
+  }
+  occuperComptes(true); saisie.readOnly = true; etatComptes('Vérification de la connexion…')
+  try {
+    await Promise.all(fenetres.map(w => w.garde))
+    const email = await B.compteChanger(id)
+    avis('Compte utilisé dans Hey Claude · ' + email)
+  } catch (e) { etatComptes(String(e)); avis(String(e)) }
+  finally { saisie.readOnly = false; occuperComptes(false) }
+}
+function peindreComptes(l) {
+  comptes = Array.isArray(l) ? l : []
+  const a = comptes.find(c => c.actif)
+  $('#compte-actif').textContent = a?.email || 'Compte principal'
+  for (const b of document.querySelectorAll('.raccourci-compte')) b.title = 'Changer de compte Claude' + (a ? ' · ' + a.email : '')
+  const boite = $('#liste-comptes'); boite.replaceChildren()
+  for (const c of comptes) {
+    const d = el('<div class="un-compte"><span aria-hidden="true" class="initiale"></span><div class="identite"><b></b><small></small></div></div>')
+    d.firstChild.textContent = (c.email || 'C').slice(0,1).toUpperCase()
+    d.querySelector('b').textContent = c.email
+    d.querySelector('small').textContent = [c.principal ? 'Compte principal' : 'Hey Claude', c.offre, c.organisation && !c.organisation.includes('@') ? c.organisation : ''].filter(Boolean).join(' · ')
+    if (c.actif) d.append(el('<span class="actuel">✓ Actif</span>'))
+    else {
+      if (!c.principal) {
+        const r = el('<button type="button" class="lien retirer">Déconnecter</button>')
+        r.title = 'Déconnecter ' + c.email + ' de Hey Claude'
+        r.onclick = async () => {
+          if (!r.dataset.sur) { r.dataset.sur = 1; r.textContent = 'Confirmer'; r.classList.add('fort'); return }
+          occuperComptes(true)
+          try { peindreComptes(await B.compteRetirer(c.id)); etatComptes('Compte déconnecté.') }
+          catch (e) { etatComptes(String(e)) }
+          finally { occuperComptes(false) }
+        }
+        d.append(r)
+      }
+      const b = el('<button type="button" class="contour utiliser">Utiliser</button>')
+      b.setAttribute('aria-label', 'Utiliser ' + c.email); b.onclick = () => changerCompte(c.id); d.append(b)
+    }
+    boite.append(d)
+  }
+  occuperComptes(basculeCompte)
+}
+B.sur('comptes', l => { ++lectureComptes; peindreComptes(l); etatComptes('') })
+B.sur('profil-change', async l => {
+  ++lectureComptes; const generation = ++versionProfil
+  peindreComptes(l); etatComptes(''); restants = restantsLong = ''
+  document.querySelectorAll('.limite').forEach(b => { b.hidden = true; b.textContent = ''; b.dataset.long = '' })
+  VOIX.stop()
+  for (const w of fenetres) avec(w, () => {
+    clearTimeout(w.minuteurParole); clearTimeout(w.minuteurVue); w.nouveau = false; w.brouillon = ''; w.garde = undefined; w.finsAttendues = 0; viderFil()
+  })
+  fenetreActive = null; viderPieces(); saisie.value = ''; brouillon = ''; rappel = -1; demandes = []
+  histo = { conversations: [] }; $('#reprendre').replaceChildren(); $('#liste-conv').replaceChildren()
+  montrerVue(null); redessinerTout(); majEnvoyer(); saisie.focus()
+  const h = await B.historique()
+  if (generation === versionProfil) { histo = h || histo; demandes = histo.demandes || []; accueil() }
+})
+lireComptes()
+
 function peindreReglages(c) {
   listeVoix(c.liste, c.voix)
   lier('#r-voix', c.voixActive !== false, v => { VOIX.actif(v); B.voixActive(v); $('#liste-voix').hidden = !v }); $('#liste-voix').hidden = c.voixActive === false
@@ -401,6 +506,7 @@ document.addEventListener('keydown', e => {
     if (f) { e.preventDefault(); f(); return }
   }
   if (e.key !== 'Escape') return
+  if (!$('#connexion').classList.contains('cachee') && !$('#cx-annuler').hidden) { $('#cx-annuler').click(); return }
   // Échap annule ce qui est devant : la vue ouverte, puis la réponse en cours, puis le micro, puis la barre
   if (corps.dataset.vue) montrerVue(null)
   else if (occupe) toutArreter()

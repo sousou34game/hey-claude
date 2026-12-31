@@ -113,7 +113,11 @@ pub struct Sortie {
 /// Lance un programme, attend sa fin (avec une limite de temps) et rend sa sortie.
 pub fn lancer(prog: impl AsRef<std::ffi::OsStr>, args: &[&str], limite: Duration) -> Sortie {
     let mut c = commande(prog);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args);
+    lancer_commande(c, limite)
+}
+pub fn lancer_commande(mut c: Command, limite: Duration) -> Sortie {
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let enfant = match c.spawn() {
         Ok(e) => e,
         Err(e) => return Sortie { ok: false, out: String::new(), err: e.to_string() },

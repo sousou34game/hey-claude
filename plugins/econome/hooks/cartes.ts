@@ -1,14 +1,33 @@
 // Cartes du code : trouver les projets, tenir leurs cartes à jour, reconnaître ce que le travail touche.
 import { construireCarte, EXTENSIONS, DOSSIERS_IGNORES, TAILLE_MAX, FORMAT_CARTE, type Fichier } from './carte.ts'
 import { dossiersDe, type Plage } from './reperes.ts'
-import { E, T, cle, f, maintenant, nomProjet, slash, type $ } from './etat.ts'
+import { PARTIE, carteDe, E, T, cle, f, maintenant, nomProjet, slash, type $ } from './etat.ts'
 import { lire, noter, statut } from './base.ts'
-import { leconsPour } from './lecons.ts'
-import { chantierDuProjet } from './chantier.ts'
 import { noterAuteur, prevoirControle } from './controles.ts'
+import { slug } from './toile.ts'
 import { choisirEntree, consignePage, entreesDe, pageEntiere, resumerPage, routeDe, type Page } from './page.ts'
 
 export const MARQUEURS_PROJET = ['.git', 'package.json', 'index.html', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'project.godot', 'default.project.json']
+
+// les dossiers où l'on range des projets, jamais un projet eux-mêmes
+export const CONTENANT = /^(desktop|bureau|documents|downloads|t[ée]l[ée]chargements|onedrive|videos?|pictures|images|music|projets?|projects?|dev|repos?|code|sources?|users)$/i
+// aucun marqueur (atelier de mod, scripts en vrac) : le premier dossier sous son dossier personnel tient lieu de projet
+export function sansMarqueur(fichier: string, maison: string): string {
+  const p = slash(fichier), chez = slash(maison)
+  if (!cle(p).startsWith(`${cle(chez)}/`)) return ''
+  const l = p.slice(chez.length + 1).split('/')
+  if (l[0]!.startsWith('.') || /^(appdata|application data|local settings)$/i.test(l[0]!)) return ''
+  let i = 0
+  while (l.length - i > 2 && CONTENANT.test(l[i]!)) i++
+  return l.length - i > 1 && !CONTENANT.test(l[i]!) ? `${chez}/${l.slice(0, i + 1).join('/')}` : ''
+}
+// là, un sous-dossier de plus de 600 fichiers de code est une copie (jeu décompilé, bibliothèque), pas du travail : son nom suffit
+export function sansCopies(l: readonly Trouve[], max = 600): { fichiers: Trouve[]; copies: string[] } {
+  const nb = new Map<string, number>(), haut = (x: Trouve) => x.chemin.slice(0, x.chemin.indexOf('/') + 1)
+  for (const x of l) nb.set(haut(x), (nb.get(haut(x)) ?? 0) + 1)
+  const gros = new Set([...nb].filter(([d, n]) => d && n > max).map(([d]) => d))
+  return { fichiers: l.filter(x => !gros.has(haut(x))), copies: [...gros].map(d => `${d} (${nb.get(d)} fichiers, trop pour être détaillés)`) }
+}
 
 // ───────── cartes du code ─────────
 export async function estProjet($: $, d: string) {
@@ -33,10 +52,11 @@ export async function racineDe($: $, fichier: string) {
   const parts = slash(fichier).split('/')
   for (let i = parts.length - 1; i >= 2; i--) {
     const d = parts.slice(0, i).join('/')
-    if (cle(d) === cle(E.home) || cle(d).startsWith(cle(E.home) + '/.claude') || cle(d).includes('/appdata/')) return ''
+    if (cle(d) === cle(E.home)) break
+    if (cle(d).startsWith(cle(E.home) + '/.claude') || cle(d).includes('/appdata/')) return ''
     try { if (await estProjet($, d)) return d } catch { return '' }
   }
-  return ''
+  return sansMarqueur(fichier, E.home)
 }
 export type Trouve = { chemin: string; abs: string; mtimeMs: number }
 export async function parcourir($: $, d: string, rel: string, prof: number, acc: { fichiers: Trouve[]; mtimeMax: number }) {
@@ -51,6 +71,13 @@ export async function parcourir($: $, d: string, rel: string, prof: number, acc:
   }
   await Promise.all(sous)
 }
+async function fichiersDe($: $, racine: string) {
+  const acc = { fichiers: [] as Trouve[], mtimeMax: 0 }
+  await parcourir($, racine, '', 0, acc)
+  if (acc.fichiers.length <= 600 || (await estProjet($, racine))) return { ...acc, copies: [] as string[] }
+  const r = sansCopies(acc.fichiers)
+  return { ...r, mtimeMax: r.fichiers.reduce((a, x) => Math.max(a, x.mtimeMs), 0) }
+}
 // ce que git suit ou suivrait (le reste — .gitignore — ce sont des essais, des rendus, des copies) ; undefined hors git
 export async function suivisParGit($: $, racine: string) {
   try {
@@ -63,16 +90,15 @@ export async function suivisParGit($: $, racine: string) {
 }
 export async function carteAJour($: $, racine: string, forcer = false) {
   const nom = racine.split('/').pop() ?? racine
-  const chemin = f(`cartes/${nom}.md`)
-  const acc = { fichiers: [] as Trouve[], mtimeMax: 0 }
-  await parcourir($, racine, '', 0, acc)
+  const chemin = carteDe(racine)
+  const acc = await fichiersDe($, racine)
   if (!acc.fichiers.length) return null
   const ancienne = await lire($, chemin)
   if (!forcer && ancienne.slice(0, 400).includes(FORMAT_CARTE) && (await $.fs.stat(chemin)).mtimeMs >= acc.mtimeMax) return { nom, chemin, refaite: false, lignes: 0, tokens: 0 }
   const git = await suivisParGit($, racine)
   const suivi = (x: Trouve) => !git || git.fichiers.has(x.chemin) || git.dossiers.some(d => x.chemin.startsWith(d))
   const contenus: Fichier[] = await Promise.all(acc.fichiers.filter(suivi).map(async x => ({ chemin: x.chemin, texte: await lire($, x.abs) })))
-  const horsGit = acc.fichiers.filter(x => !suivi(x)).sort((a, b) => b.mtimeMs - a.mtimeMs).map(x => x.chemin)
+  const horsGit = [...acc.copies, ...acc.fichiers.filter(x => !suivi(x)).sort((a, b) => b.mtimeMs - a.mtimeMs).map(x => x.chemin)]
   const carte = construireCarte(nom, contenus, maintenant(), horsGit)
   await $.fs.write(chemin, carte)
   return { nom, chemin, refaite: true, lignes: carte.split('\n').length, tokens: Math.round(carte.length / 3.5) }
@@ -97,10 +123,32 @@ export async function projetsConnus($: $): Promise<string[]> {
   try { const x = JSON.parse((await lire($, connus())) || '[]') as unknown; if (Array.isArray(x)) l = x.filter((y): y is string => typeof y === 'string') } catch { /* fichier abîmé : reconstruit au fil du travail */ }
   return [...E.projets, ...l.filter(x => !E.projets.some(p => cle(p) === cle(x)))]
 }
+// ses projets bougent (déplacés, supprimés) : au démarrage, la liste est remise d'aplomb, et le Bureau et les Documents sont regardés
+let recherche: Promise<void> | undefined
+export function retrouverProjets($: $): Promise<void> { return recherche ??= chercherProjets($) }
+async function chercherProjets($: $) {
+  const l: string[] = [], garder = (d: string) => { if (!l.some(x => cle(x) === cle(d))) l.push(d) }
+  const contenu = async (d: string) => { try { return (await $.fs.list(d)).filter(x => !x.isLink && !x.name.startsWith('.git/')) } catch { return [] } }
+  const marque = (x: readonly { name: string }[]) => x.some(y => MARQUEURS_PROJET.includes(y.name))
+  const avant = await projetsConnus($)
+  for (const r of avant) { const x = await contenu(r); if (marque(x) || (x.length && (await $.fs.exists(f(`toile/${slug(r.slice(r.lastIndexOf('/') + 1))}.md`))))) garder(r) }
+  const connusAvant = l.length
+  for (const lieu of ['Desktop', 'Bureau', 'Documents', 'OneDrive/Desktop', 'OneDrive/Bureau', 'OneDrive/Documents']) {
+    for (const x of await contenu(`${E.home}/${lieu}`)) {
+      if (x.kind !== 'dir' || x.name.startsWith('.')) continue
+      const d = `${E.home}/${lieu}/${x.name}`, dedans = await contenu(d)
+      if (marque(dedans)) garder(d)
+      for (const y of dedans) if (y.kind === 'dir' && PARTIE.test(y.name) && marque(await contenu(`${d}/${y.name}`))) garder(`${d}/${y.name}`)
+    }
+  }
+  if (l.length === avant.length && connusAvant === l.length) return
+  await $.fs.write(connus(), JSON.stringify(l.slice(0, 60), null, 1))
+  await noter($, `PROJETS : ${avant.length - connusAvant} disparu(s), ${l.length - connusAvant} retrouvé(s)`)
+}
 async function retenirProjet($: $, racine: string) {
   try {
     const l = (await projetsConnus($)).filter(x => cle(x) !== cle(racine))
-    const texte = JSON.stringify([racine, ...l].slice(0, 40), null, 1)
+    const texte = JSON.stringify([racine, ...l].slice(0, 60), null, 1)
     if (texte !== (await lire($, connus()))) await $.fs.write(connus(), texte)
   } catch { /* rien */ }
 }
@@ -119,40 +167,30 @@ export async function retenirDuree($: $, sig: string, s: number) {
     await $.store.set('durees', Object.fromEntries(Object.entries(stocke).slice(-150)))
   } catch { /* rien */ }
 }
-// des fichiers viennent de changer : archive, carte, projet actif, et au premier contact les leçons et le carnet du projet
-export async function toucher($: $, racine: string, fichiers: string[]): Promise<string[]> {
+// des fichiers viennent de changer : archive, carte, contrôle, projet actif
+export function toucher($: $, racine: string, fichiers: string[]) {
   for (const x of fichiers) {
     const p = slash(x)
-    E.lus.delete(cle(p))
     E.tourFichiers.add(p)
     E.recents = [p, ...E.recents.filter(o => cle(o) !== cle(p))].slice(0, 20)
   }
   noterAuteur(fichiers, undefined)
-  if (!racine) return []
+  if (!racine) return
   E.cartesSales.add(racine)
   if (!E.projets.some(p => cle(p) === cle(racine))) E.projets.push(racine)
   E.projetActif = racine
   void retenirProjet($, racine)
   prevoirControle($, racine, fichiers)
-  const nom = nomProjet(racine)
-  return reperesDuProjet($, nom)
-}
-// leçons et carnet d'un projet, donnés une seule fois par conversation
-export async function reperesDuProjet($: $, nom: string): Promise<string[]> {
-  if (E.projetsVus.has(nom.toLowerCase())) return []
-  E.projetsVus.add(nom.toLowerCase())
-  const lp = leconsPour(E.leconsBrutes, nom, false)
-  const carnet = await chantierDuProjet($, nom)
-  return lp || carnet ? [`econome : tu travailles dans le projet ${nom}.${lp ? `\nLeçons propres à ce projet :\n${lp}` : ''}${carnet ? `\nCarnet de chantier (état laissé à la dernière session) :\n${carnet}` : ''}`] : []
 }
 // la même chose pour un sous-agent : carte, archive et contrôle, sans changer le projet actif de la conversation
 export function toucherAgent($: $, racine: string, fichiers: string[], agent: string, parDate = false) {
-  for (const x of fichiers) { E.lus.delete(cle(x)); E.tourFichiers.add(slash(x)) }
+  for (const x of fichiers) E.tourFichiers.add(slash(x))
   noterAuteur(fichiers, agent, parDate)
   if (!racine) return
   E.cartesSales.add(racine)
   prevoirControle($, racine, fichiers)
 }
+// les fichiers qu'un script vient de changer, reconnus à leur date
 export async function touchesParScript($: $, cmd: string, cwd: string, debut: number, agent?: string): Promise<string[]> {
   const racines: string[] = []
   for (const d of dossiersDe(cmd, cwd, E.home)) {
@@ -160,17 +198,17 @@ export async function touchesParScript($: $, cmd: string, cwd: string, debut: nu
     if (rac && !racines.some(o => cle(o) === cle(rac))) racines.push(rac)
     if (racines.length >= 2) break
   }
-  const notes: string[] = []
+  const touches: string[] = []
   for (const rac of racines) {
-    const acc = { fichiers: [] as Trouve[], mtimeMax: 0 }
-    await parcourir($, rac, '', 0, acc)
+    const acc = await fichiersDe($, rac)
     const changes = acc.fichiers.filter(x => x.mtimeMs >= debut - 50).sort((a, b) => a.mtimeMs - b.mtimeMs).slice(-25)
     if (!changes.length) continue
     T.scripts = (T.scripts ?? 0) + changes.length
     if (agent) toucherAgent($, rac, changes.map(x => x.abs), agent, true)
-    else notes.push(...(await toucher($, rac, changes.map(x => x.abs))))
+    else toucher($, rac, changes.map(x => x.abs))
+    touches.push(...changes.map(x => x.abs))
   }
-  return notes
+  return touches
 }
 
 // ───────── la page, dès que le design porte sur un projet connu : tout son CSS et le sommaire du reste, prêts à lire (v0.11) ─────────

@@ -1,13 +1,15 @@
+import { mesurer } from './base.ts'
 // La commande /eco : état, mesures, score.
-import { E, T, copiloteAllume, k, lectureAllumee, projetCourant, resume, slash, statsVides, thermoVide, type $, type Compteur } from './etat.ts'
+import { E, T, VERSION, k, projetCourant, resume, slash, statsVides, thermoVide, type $, type Compteur } from './etat.ts'
 import { chargerThermo, cleThermo, lancerNode, stats, statut, suivreCout } from './base.ts'
 import { carteAJour, trouverProjets } from './cartes.ts'
-import { reglerSon } from './sonnette.ts'
-import { reglerFenetre } from './attentes.ts'
-import { lireChantier } from './chantier.ts'
+import { reglerSon } from './vscode/sonnette.ts'
+import { reglerFenetre } from './vscode/attentes.ts'
+import { charger, listeProjets } from './fil.ts'
+import { sommaire } from './toile.ts'
 
 // le score vient des transcripts : temps réel par demande, étapes, attente, reproches — pas des compteurs du plugin
-export async function majScore($: $) { return await lancerNode($, [`${E.scripts}/score.mjs`, 'maj', `${E.home}/.claude/projects`, E.base, '14'], 280000) }
+export async function majScore($: $) { return await lancerNode($, [`${E.scripts}/score.mjs`, 'maj', `${E.profil}/projects`, E.base, '14'], 280000) }
 
 type Groupe = { demandes: number; travail: number; minutes: number; minutesMoy: number; parEtape: number; attente: number; seules: number; corriges: number; contexte: number; heures: number }
 function tableauScore(v: Record<string, Groupe>, jours: number) {
@@ -33,10 +35,19 @@ function tableauScore(v: Record<string, Groupe>, jours: number) {
 export async function commandeEco($: $, args: string) {
   const [cmd, ...reste] = args.trim().split(/\s+/)
   if (cmd === 'on' || cmd === 'off') {
+    if (E.off) return 'Session auxiliaire.'
     E.actif = cmd === 'on'
     await $.store.set('actif', E.actif)
     await statut($)
-    return `econome ${E.actif ? 'activé' : 'désactivé'} (les règles d'économie suivent au prochain /clear).`
+    return `econome ${E.actif ? 'activé' : 'désactivé'} (le contexte déjà envoyé reste dans cette conversation).`
+  }
+  if (cmd === 'fond') {
+    if (!E.embarque) return 'Réglage réservé à Hey Claude.'
+    if (reste[0]==='on' || reste[0]==='off') {
+      E.syntheses = reste[0]==='on'
+      await $.store.set('syntheses',E.syntheses)
+    }
+    return E.syntheses ? 'Synthèses IA facultatives activées pour ce profil. Elles peuvent consommer des tokens.' : 'Synthèses IA désactivées. La reprise locale et les contrôles restent disponibles.'
   }
   if (cmd === 'reset') {
     const ancienne = await stats($)
@@ -72,35 +83,35 @@ export async function commandeEco($: $, args: string) {
   }
   if (cmd === 'son') return await reglerSon($, reste[0])
   if (cmd === 'popup' || cmd === 'attentes') return await reglerFenetre($, reste[0], reste[1])
-  if (cmd === 'carnet') return (await lireChantier($)) || 'Pas encore de carnet pour ce projet dans cette conversation.'
-  const s = await stats($)
-  await suivreCout($, s)
-  await $.store.set(E.mesure, s)
+  if (cmd === 'toile' || cmd === 'carnet') return E.toile ? `${sommaire(await charger($, E.toile), 8000)}\n\nDossier : ${E.base}/toile/${E.toile}` : (await listeProjets($)).join('\n') || 'La toile est encore vide.'
+  const s = await mesurer($, () => {}, true)
   const u = await $.session.usage()
   const quotas = u.rateLimits.map(r => `${r.kind === 'five_hour' ? '5 h' : r.kind === 'seven_day' ? '7 j' : r.kind} ${r.percentUsed}%`).join(' · ')
-  const ligne = (n: string, c: Compteur) => `  ${n.padEnd(22)} ${String(c.tours).padStart(3)} tours · entrée ${k(c.entree)} · cache écrit ${k(c.cacheEcrit)} · cache lu ${k(c.cacheLu)} · sortie ${k(c.sortie)}`
+  const ligne = (n: string, c: Compteur) => `  ${n.padEnd(22)} ${String(c.tours).padStart(3)} appels · entrée ${k(c.entree)} · cache écrit ${k(c.cacheEcrit)} · cache lu ${k(c.cacheLu)} · sortie ${k(c.sortie)}`
   const d = E.decision
   const pc = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)} %` : '—')
   return [
-    `econome : ${E.actif ? 'ACTIF' : 'désactivé'} · effort : ${d ? `${d.effort} (${d.raison})` : 'réglage de la session'}`,
+    `econome : ${E.actif ? 'ACTIF' : 'désactivé'} · effort : ${d ? `${d.effort} (${d.raison})` : 'réglage de la session'} · modèle : ${E.modele ?? 'celui de la session'}`,
     `Quota : ${quotas || 'inconnu'} · contexte actuel ${u.context.tokens ? `${k(u.context.tokens)} tokens` : 'pas encore mesuré (il vient d’être résumé)'}`,
-    `Depuis ${s.depuis} : coût estimé $${s.usd.toFixed(3)} · ${s.compactions ?? 0} compactions en pyramide`,
-    `Projet : ${projetCourant() || '(dossier perso)'} · atelier : ${E.outils ? E.outils.split('\n').filter(l => l.startsWith('- ')).length + ' scripts/recettes' : 'vide'} · leçons appliquées : ${E.lecons ? E.lecons.split('\n').length : 0}`,
+    `Depuis ${s.depuis} : coût estimé $${s.usd.toFixed(3)} · ${s.compactions ?? 0} rangements de la conversation`,
+    `Projet : ${projetCourant() || '(dossier perso)'} · atelier : ${E.outils ? E.outils.split('\n').filter(l => l.startsWith('- ')).length + ' scripts/recettes' : 'vide'} · leçons disponibles : ${E.lecons ? E.lecons.split('\n').length : 0}`,
     ligne('petits appels de fond', s.routeur),
     ...Object.entries(s.parModele).map(([m, c]) => ligne(m, c)),
+    E.embarque ? 'Économe '+VERSION+' · mémoire locale · synthèses IA '+(E.syntheses?'actives':'désactivées')+' · /eco fond on ou /eco fond off' : 'Mémoire de projet active',
+    ...(E.embarque ? ['Notices courtes des outils · '+E.noticesCourtes.size] : []),
+    ...(E.embarque ? ['Extraits identiques réutilisés · '+E.extraitsReutilises+'   Tableaux ciblés après Read · '+E.tableauxLus] : []),
+    'Sélections locales cette session · '+E.cibles+'   Lectures de la dernière demande · '+E.lu+' caractères',
+    ...(E.embarque ? ['Consignes et corrections pour /compact · '+E.consignes.length+' sur 6'] : []),
     `Thermostat depuis ${T.depuis} :`,
-    `  compaction      ${k(T.compaction.ok)} ok · ${k(T.compaction.echecs)} échecs · −${k(T.compaction.gagne)} tokens · ${k(T.compaction.froid)} au retour de pause`,
+    `  rangements      ${k(T.compaction.ok)} faits sans modèle · ${k(T.compaction.echecs)} sans effet · −${k(T.compaction.gagne)} tokens · ${k(T.compaction.froid)} pendant une absence`,
+    `  toile           ${k(T.toile.maj)} mises à jour · ${k(T.toile.echecs)} échecs · ${k(T.toile.donnees)} fiches données · ${k(T.toile.ouvertes)} ouvertes par Claude`,
     `  contrôles       ${k(T.controles.lances)} passés (~${T.controles.lances ? (T.controles.ms / T.controles.lances / 1000).toFixed(1) : 0} s) · ${k(T.controles.erreurs)} erreurs trouvées · ${k(T.controles.corrigees)} corrigées · ${k(T.controles.reveils)} réveils`,
-    `  ouvriers        ${k(T.ouvriers.lances)} lancés · ${k(T.ouvriers.finis)} rapports · ${k(T.ouvriers.ms / 60000)} min de travail à côté${E.ouvriers.size ? ` · en cours : ${[...E.ouvriers.values()].map(o => o.quoi).join(' ; ')}` : ''}`,
-    `  carnet          ${k(T.chantier.maj)} mises à jour · ${k(T.chantier.echecs)} échecs`,
-    `  copilote        ${copiloteAllume() ? 'allumé' : 'en veille'} · ${k(T.copilote.essais)} essais · visé juste ${pc(T.copilote.touches, T.copilote.essais)}`,
-    `  lecture poussée ${lectureAllumee() ? 'allumée' : 'en veille'} · ${k(T.lecture.limitees)} lectures limitées · redemandées ${pc(T.lecture.redemandees, T.lecture.limitees)}`,
-    `  sorties         −${k(T.nettoyage.gagne / 3.5)} tokens de bruit · vestiaire ${k(T.vestiaire.plies)} plis (seuil ${k(T.vestiaire.seuil)} car.) · rouverts ${pc(T.vestiaire.rouverts, T.vestiaire.plies)} · −${k(T.vestiaire.gagne / 3.5)} tokens`,
-    `  travail suivi   ${k(T.reprise ?? 0)} reprises en plein travail · ${k(T.scripts ?? 0)} fichiers modifiés par script reconnus · ${k(T.lentes ?? 0)} commandes lentes passées en fond${E.recherches.length ? ` · ${E.recherches.length} recherche(s) en cours` : ''}`,
+    `  frein           seuil adaptatif · ${k(T.frein.retenues)} grosses lectures raccourcies · redemandées ${pc(T.frein.redemandees, T.frein.retenues)} · ${k(T.frein.gagne)} caractères écartés (hors coût et cache)`,
+    '  sorties         '+T.vestiaire.plies+' archivées · '+T.vestiaire.rouverts+' rouvertes · caractères déjà comptés dans le frein',
+    `  travail suivi   ${k(T.scripts ?? 0)} fichiers modifiés par script reconnus · ${k(T.lentes ?? 0)} commandes lentes passées en fond${E.recherches.length ? ` · ${E.recherches.length} recherche(s) en cours` : ''}`,
     `  attentes        ${k(T.attentesVues ?? 0)} longs travaux suivis · ${k(T.attentesBot ?? 0)} vérifications par le petit modèle`,
-    `  effort/étape    ${k(T.effort.montees)} montées après erreur`,
     `  loupe           ${k(T.loupe.appels)} appels · ~${k(T.loupe.gagne)} tokens gardés hors contexte · souvenirs ${k(T.souvenirs.appels)} (${k(T.souvenirs.trouves)} trouvés) · coach ${k(T.coach.notes)} remarques`,
-    '/eco score [jours] : temps réel par demande, version par version · /eco carnet : le carnet de chantier · /eco son [on|off|test] : la sonnette · /eco popup [on|off|test|place|images on|images off] : la fenêtre des attentes et des images regardées',
+    '/eco score [jours] : temps réel par demande, version par version · /eco toile : la mémoire du projet · /eco son [on|off|test] : la sonnette · /eco popup [on|off|test|place|images on|images off] : la fenêtre des attentes et des images regardées',
     `Cartes : ${E.projets.map(p => p.split('/').pop()).join(', ') || 'aucune'} (${E.base}/cartes)`,
     ...(((await $.store.get('archive')) as string[] | undefined) ?? []).map(a => `Mesure archivée : ${a}`),
   ].join('\n')

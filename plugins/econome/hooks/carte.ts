@@ -135,7 +135,7 @@ export function construireCarte(projet: string, fichiers: Fichier[], date: strin
     if (e.length > 220) e = e.filter(x => x.niveau === 0)
     blocs.push(`## ${f.chemin} (${nbLignes.get(f.chemin)} l.)` + (e.length ? '\n' + e.map(x => `${x.ligne} ${x.texte}`).join('\n') : ''))
   }
-  if (horsGit.length) blocs.push(`## (hors git : essais et scripts jetables, noms seulement)\n${horsGit.slice(0, 60).join(' · ')}${horsGit.length > 60 ? ` … +${horsGit.length - 60}` : ''}`)
+  if (horsGit.length) blocs.push(`## (noms seulement : essais et scripts jetables, copies)\n${horsGit.slice(0, 60).join(' · ')}${horsGit.length > 60 ? ` … +${horsGit.length - 60}` : ''}`)
   return [
     `# Carte du code : ${projet}`,
     `Générée ${date} par econome (${fichiers.length} fichiers, ${FORMAT_CARTE}). Format : <ligne> <élément>. § = section, .x() = méthode, tag#id = élément HTML.`,
@@ -146,7 +146,7 @@ export function construireCarte(projet: string, fichiers: Fichier[], date: strin
   ].join('\n')
 }
 
-// carte trop longue pour le copilote : les fichiers cités ou touchés récemment gardent leur détail, les autres seulement leur nom
+// carte trop longue pour un petit modèle : les fichiers cités ou touchés récemment gardent leur détail, les autres seulement leur nom
 export function carteReduite(carte: string, max: number, indices: string): string {
   if (carte.length <= max) return carte
   const [tete, ...blocs] = carte.split(/\n(?=## )/)

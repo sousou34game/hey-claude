@@ -171,12 +171,10 @@ export function lusParCat(commande: string, chemins: readonly string[]): string[
 export function consignePage(p: Page, lus: ReadonlySet<string> = new Set(), dehors: readonly string[] = []): string {
   const l = manquants(p, lus)
   if (!l.length) return ''
-  return `LA PAGE (plugin econome). Un morceau dessiné sans connaître le reste de la page jure avec elle. ${p.entree} affiche ${p.fichiers.length} fichiers (dossier ${p.racine}/) ; econome te les a préparés : TOUT son CSS, chaque règle et chaque valeur, et le sommaire du reste (sections, balises, classes, textes, avec leurs numéros de ligne). AVANT de dessiner, lis ${l.length > 1 ? `ces ${l.length} fichiers` : 'ce fichier'} en entier, dans la même étape (Read sans offset ni limit) :
-${l.map(x => `- ${x}`).join('\n')}${dehors.length ? `\nCSS trop gros pour y tenir, à lire si ta zone le touche : ${dehors.join(', ')}` : ''}
-Cela remplace la lecture des ${p.fichiers.length} fichiers. Ensuite, n'ouvre à la source que les composants que tu vas MODIFIER, et la plage de CSS à éditer au moment de l'éditer. N'ouvre pas les sections voisines ni la mise en page « pour vérifier » : leur structure et leurs textes sont dans le sommaire, leur style est dans le CSS ; s'il te manque un détail précis, sa plage seule (offset/limit, la ligne est donnée). Regarde la page réelle du haut jusqu'en bas, écran par écran à taille réelle, sur ordinateur et sur téléphone : le sommaire dit ce qu'il y a, pas à quoi ça ressemble. Ta zone doit appartenir à cette page : mêmes polices, marges, rythme, couleurs et gestes que les sections voisines, ou un changement assumé et tenu partout.`
+  return 'LA PAGE '+p.entree+' · index des composants et styles. Recherche les classes utiles et lis leurs plages avant modification. Vérifie le rendu réel sur ordinateur et mobile.\n'+l.slice(0,6).map(x=>'- '+x).join('\n')+(dehors.length ? '\nAutres styles disponibles '+dehors.slice(0,4).join(', ') : '')
 }
 export function rappelManquants(p: Page, lus: ReadonlySet<string>): string {
   const l = manquants(p, lus)
   if (!l.length) return ''
-  return `econome : tu modifies ce que l'utilisateur voit sans connaître le reste de la page. Lis maintenant, en entier et dans la même étape : ${l.join(', ')} ; puis vérifie que ce que tu viens d'écrire va avec le reste.`
+  return 'Vérifie le rendu final. Si nécessaire, recherche les styles associés dans '+l.slice(0,3).join(', ')
 }

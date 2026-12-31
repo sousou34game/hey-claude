@@ -1,6 +1,6 @@
 // Où en est un long travail ? Tout ce qui se lit dans un texte : avancement, rythme, durée annoncée, chemins cités.
 // Rien que des fonctions pures (aucun appel à $), testées par avancement.test.ts. Le suivi lui-même est dans attentes.ts.
-import { joindre, sansHeredoc } from './reperes.ts'
+import { joindre, sansHeredoc } from '../reperes.ts'
 
 // ───────── « 45/300 », « 12 sur 80 », « 37 % » dans une sortie ─────────
 export type Mesure = { cle: string; n: number; total: number; ligne: string }

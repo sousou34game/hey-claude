@@ -19,7 +19,6 @@ const CONSIGNE_VOIX: &str = include_str!("consigne.txt");
 #[derive(Clone, Default)]
 pub struct ConvEtat {
     modele: Option<String>,
-    econome: bool,
 }
 
 pub struct Moteur {
@@ -201,15 +200,20 @@ fn rendre(conv: u64, l: impl IntoIterator<Item = Value>) {
     }
 }
 
-pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
+fn lire_histo() -> Value {
     let mut histo = json!({ "conversations": [], "demandes": [] });
-    if let Ok(t) = std::fs::read_to_string(DONNEES.join("historique.json")) {
+    if let Ok(t) = std::fs::read_to_string(crate::comptes::historique()) {
         if let Ok(Value::Object(h)) = serde_json::from_str::<Value>(&t) {
             for (k, v) in h {
                 histo[k] = v;
             }
         }
     }
+    histo
+}
+
+pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
+    let histo = lire_histo();
     Mutex::new(Etat {
         convs: vec![Conv { id: 1, ..Default::default() }],
         active: 1,
@@ -231,39 +235,52 @@ fn travaux_dossier() -> PathBuf {
 }
 
 // ───────── réglages du moteur ─────────
-/// L'econome que la barre peut charger : activé par l'utilisateur, et assez récent pour avoir son profil « Hey Claude » (0.12, hooks/hey.ts).
-fn econome_actif() -> Option<String> {
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| accueil().join(".claude"));
-    let lire = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
-    let (st, inst) = (lire(base.join("settings.json")), lire(base.join("plugins").join("installed_plugins.json")));
-    ["econome@mes-plugins", "econome@claude-barre"].into_iter().find(|k| {
-        let recent = inst["plugins"][*k].as_array().is_some_and(|l| l.iter().any(|x| x["installPath"].as_str().is_some_and(|p| PathBuf::from(p).join("hooks").join("hey.ts").exists())));
-        // /eco on ou off, gardé par le plugin
-        let nom = format!("{}-", k.replace('@', "_"));
-        let allume = || std::fs::read_dir(base.join("plugins").join("store")).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with(&nom) && lire(f.path())["actif"] == true);
-        st["enabledPlugins"][*k] == true && recent && allume()
-    }).map(String::from)
+// --plugin-dir est propre à ce processus. Aucun changement dans les
+// réglages globaux de Claude Code. /eco off persiste dans le profil choisi.
+fn econome_embarque() -> Option<PathBuf> {
+    let dir = ressource("plugins/econome");
+    (dir.is_absolute() && [".claude-plugin/plugin.json", "hooks/register.ts", "hooks/cible.ts", "scripts/cibler.cjs", "scripts/vendor/babel.cjs"]
+        .iter().all(|p| dir.join(p).is_file())).then_some(dir)
+}
+
+fn pilote_embarque() -> Option<PathBuf> {
+    let dir = ressource("plugins/pilote");
+    (dir.is_absolute() && [".claude-plugin/plugin.json", "hooks/register.ts", "hooks/pilote.cs", "hooks/cerveau.cs",
+        "hooks/ecran.cs", "hooks/tour.cs", "hooks/stabilite.cs", "hooks/overlay.cs"]
+        .iter().all(|p| dir.join(p).is_file())).then_some(dir)
 }
 
 // seuls les plugins utiles à la barre (pilote, econome) sont chargés, sans serveurs MCP : démarrage rapide
-fn reglages_moteur() -> String {
+// Quand toutes les copies installées de Pilote sont désactivées, démarrer
+// aussi la copie intégrée à l'arrêt, sauf choix explicite via /pilote on.
+fn pilote_desactive(o: &serde_json::Map<String, Value>) -> bool {
+    let mut choix = o.iter().filter(|(k, _)| k.starts_with("pilote@")).filter_map(|(_, v)| v.as_bool()).peekable();
+    choix.peek().is_some() && choix.all(|actif| !actif)
+}
+
+fn reglages_moteur() -> (String, bool) {
+    let mut arret = false;
+    let pilote_local = pilote_embarque().is_some();
     let mut plugins = serde_json::Map::new();
-    if let Ok(t) = std::fs::read_to_string(accueil().join(".claude").join("settings.json")) {
+    if let Ok(t) = std::fs::read_to_string(crate::comptes::base().join("settings.json")) {
         if let Ok(st) = serde_json::from_str::<Value>(&t) {
             if let Some(o) = st["enabledPlugins"].as_object() {
+                arret = pilote_desactive(o);
                 for k in o.keys() {
-                    plugins.insert(k.clone(), json!(k.starts_with("pilote@")));
+                    plugins.insert(k.clone(), json!(!pilote_local && k.starts_with("pilote@") && o[k] == true));
                 }
             }
+        }
+    }
+    if pilote_local {
+        for k in ["pilote@mes-plugins", "pilote@claude-barre"] {
+            plugins.insert(k.into(), json!(false));
         }
     }
     for k in ["econome@mes-plugins", "econome@claude-barre", "sculpteur@mes-plugins"] {
         plugins.insert(k.into(), json!(false));
     }
-    if let Some(k) = econome_actif() {
-        plugins.insert(k, json!(true));
-    }
-    json!({ "enabledPlugins": plugins, "showThinkingSummaries": true, "skillListingMaxDescChars": 160, "language": "french", "modelSettings": { "claude-sonnet-5-6": { "effortLevel": "medium" }, "claude-opus-5-6": { "effortLevel": "high" } } }).to_string()
+    (json!({ "enabledPlugins": plugins, "showThinkingSummaries": true, "skillListingMaxDescChars": 160, "language": "french", "modelSettings": { "claude-sonnet-5-6": { "effortLevel": "medium" }, "claude-opus-5-6": { "effortLevel": "high" } } }).to_string(), arret)
 }
 
 // trois niveaux, choisis instantanément (sans appel à un modèle) :
@@ -308,30 +325,6 @@ fn echo_de(contenu: &Value, attendu: &str) -> bool {
     recu.contains(&plat(attendu).chars().take(300).collect::<String>())
 }
 
-// Secours quand le plugin econome n'est pas là : règles (cartes, atelier, leçons) jointes une fois par conversation à la première demande de code
-fn regles_econome() -> String {
-    let base = accueil().join(".claude").join("econome");
-    let b = base.to_string_lossy().replace('\\', "/");
-    let lire = |f: &str| std::fs::read_to_string(base.join(f)).map(|t| t.trim().to_string()).unwrap_or_default();
-    let mut index = lire("outils/INDEX.md");
-    if index.chars().count() > 6000 {
-        index = index.chars().take(6000).collect::<String>() + "\n[…index tronqué : lire INDEX.md]";
-    }
-    let re = Regex::new(r"^- \[global\] \(×?\d*,?\s*[\d-]*\)\s*(.+)$").unwrap();
-    let lecons: Vec<String> = lire("lecons.md").lines().filter_map(|l| re.captures(l).map(|c| format!("- {}", c[1].trim()))).collect();
-    if !base.join("cartes").exists() && index.is_empty() && lecons.is_empty() {
-        return String::new();
-    }
-    let mut s = format!("<econome>\nRègles de travail pour cette tâche de code (plugin econome) :\n- Cartes de code : {b}/cartes/<nom-du-dossier-projet>.md liste fichiers, sections, fonctions et ids HTML avec numéros de ligne exacts. Avant d'explorer un projet, lis sa carte, puis ne lis que les lignes utiles (offset/limit).\n- Repère avec Grep ; ne relis jamais un fichier déjà lu s'il n'a pas changé.\n- La qualité passe avant les tokens : pour tout ce qui se voit (appli, site, jeu, vidéo, image, 3D), regarde le vrai résultat en image et peaufine jusqu'à ce que ce soit vraiment beau ; vérifie aussi les erreurs en texte.\n- Regroupe les étapes mécaniques dans un seul script ou une seule commande.\n- Atelier : {b}/outils contient des scripts réutilisables (index ci-dessous) ; réutilise-les plutôt que de les réécrire, lance-les avec leur chemin complet.\n");
-    if !index.is_empty() {
-        s += &format!("<atelier_index>\n{}\n</atelier_index>\n", index);
-    }
-    if !lecons.is_empty() {
-        s += &format!("Leçons apprises avec l'utilisateur (applique-les) :\n{}\n", lecons.join("\n"));
-    }
-    s + "</econome>"
-}
-
 // ───────── limites d'utilisation (session de 5 h, semaine) ─────────
 fn maj_usage(e: &mut Etat, rl: &Value) {
     let w = &rl["unifiedWindows"];
@@ -357,6 +350,28 @@ fn envoyer_usage(e: &Etat) {
     m["k"] = json!("usage");
     crate::distant::diffuser(&m);
 }
+#[cfg(test)]
+pub fn simuler_travail(occupe: bool) {
+    ETAT.lock().unwrap().convs[0].occupe = occupe;
+}
+/// Bascule uniquement au repos, sous le même verrou que l'envoi d'une demande.
+pub fn changer_profil(choisir: impl FnOnce() -> Result<(),String>) -> Result<(),String> {
+    let mut e = ETAT.lock().unwrap();
+    if e.convs.iter().any(|c| c.occupe || c.moteur.as_ref().is_some_and(|m| m.en_cours || !m.taches.is_empty())) {
+        return Err("Attends la fin du travail en cours avant de changer de compte.".into());
+    }
+    // Finir la sauvegarde de l'ancien profil avant de modifier le chemin.
+    ecrire_histo(&e.histo).map_err(|_| "Historique non sauvegardé. Le compte reste inchangé.".to_string())?;
+    choisir()?;
+    for c in &mut e.convs {
+        tuer_moteur(c);
+        *c = Conv { id:c.id, ..Default::default() };
+    }
+    e.conv_etat.clear();
+    e.histo = lire_histo();
+    e.usage = json!({ "cinq": null, "semaine": null, "maj": 0 });
+    Ok(())
+}
 /// Limites lues sur le compte Claude (quand le flux n'en a pas donné depuis 3 min).
 pub fn lire_usage_compte() {
     {
@@ -367,11 +382,14 @@ pub fn lire_usage_compte() {
         }
     }
     std::thread::spawn(|| {
-        let Ok(t) = std::fs::read_to_string(accueil().join(".claude").join(".credentials.json")) else { return };
+        // Les comptes supplémentaires reçoivent leurs limites via le flux du CLI.
+        // L'actualisation historique hors conversation reste réservée au profil principal.
+        if crate::comptes::actif() != crate::comptes::PRINCIPAL { return; }
+        let Ok(t) = std::fs::read_to_string(crate::comptes::base_principale().join(".credentials.json")) else { return };
         let Ok(c) = serde_json::from_str::<Value>(&t) else { return };
         let Some(jeton) = c["claudeAiOauth"]["accessToken"].as_str() else { return };
         let Ok(client) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(8)).build() else { return };
-        let Ok(r) = client.get("https://api.anthropic.com/api/oauth/usage").bearer_auth(jeton).header("anthropic-beta", "oauth-2025-04-20").send() else { return };
+        let Ok(r) = client.get("https://api.anthropic.com/api/oauth/usage").bearer_auth(&jeton).header("anthropic-beta", "oauth-2025-04-20").send() else { return };
         if !r.status().is_success() {
             return;
         }
@@ -383,6 +401,7 @@ pub fn lire_usage_compte() {
             })
         };
         let mut e = ETAT.lock().unwrap();
+        if crate::comptes::actif() != crate::comptes::PRINCIPAL { return; }
         let cinq = lire(&j["five_hour"]).unwrap_or(e.usage["cinq"].clone());
         let semaine = lire(&j["seven_day"]).unwrap_or(e.usage["semaine"].clone());
         e.usage = json!({ "cinq": cinq, "semaine": semaine, "maj": maintenant_ms() });
@@ -404,7 +423,8 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
     .map(|s| s.to_string())
     .collect();
     args.push("--settings".into());
-    args.push(reglages_moteur());
+    let (reglages, arret_pilote) = reglages_moteur();
+    args.push(reglages);
     args.push("--model".into());
     args.push("sonnet".into());
     // inutiles dans la barre, mais relus à chaque étape avec leur mode d'emploi
@@ -415,12 +435,28 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
         args.push(r.clone());
     }
     let mut cmd = commande(&claude);
+    crate::comptes::appliquer(&mut cmd);
     // lancée depuis une session Claude Code (VS Code…), la barre hériterait de son identité : outils en trop, 10 000 tokens de plus
     for (k, _) in std::env::vars_os() {
         let n = k.to_string_lossy().to_uppercase();
         if n == "CLAUDECODE" || n == "CLAUDE_PID" || n == "CLAUDE_EFFORT" || n.starts_with("CLAUDE_AGENT_SDK") || ["ENTRYPOINT", "SESSION", "CHILD", "HOST_", "MESSAGING", "EXECPATH", "SSE_PORT", "STARTER", "STARTUP", "EMIT_", "QUESTION_", "ENABLE_"].iter().any(|x| n.starts_with(&format!("CLAUDE_CODE_{}", x))) {
             cmd.env_remove(&k);
         }
+    }
+    if let Some(dir) = econome_embarque() {
+        args.push("--plugin-dir".into());
+        args.push(dir.to_string_lossy().into_owned());
+        cmd.env("ECONOME_EMBARQUE", "1")
+            .env("ECONOME_BASE", crate::comptes::base().join("econome"));
+        noter(concat!("Économe intégré ", env!("CARGO_PKG_VERSION")));
+    } else {
+        noter("Économe intégré indisponible, démarrage sans enrichissement");
+    }
+    if let Some(dir) = pilote_embarque() {
+        cmd.env("HEY_PILOTE_ARRET", if arret_pilote { "1" } else { "0" });
+        args.push("--plugin-dir".into());
+        args.push(dir.to_string_lossy().into_owned());
+        noter(concat!("Pilote intégré ", env!("CARGO_PKG_VERSION")));
     }
     cmd.args(&args).current_dir(dossier_travail()).env("CLAUDE_BARRE", "1").env("HEY_CLAUDE_FENETRE", c.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::film::preter(&mut cmd);
@@ -533,6 +569,10 @@ fn liberer(m: &mut Moteur) {
 fn coulisses(conv: u64, m: &mut Moteur, j: &Value) {
     let s = |k: &str| j[k].as_str().unwrap_or("").to_string();
     match j["subtype"].as_str().unwrap_or("") {
+        "init" => {
+            let n = j["plugins"].as_array().into_iter().flatten().filter(|p| p["name"] == "econome").count();
+            noter(format!("Économe · copies signalées par Claude Code = {n}"));
+        }
         "task_started" if j["task_type"] == "local_bash" => {
             m.taches.push(Tache { id: s("task_id"), outil: s("tool_use_id"), titre: s("description"), depuis: maintenant_ms(), fond: j["is_backgrounded"] == true, taille: 0, demandee: false });
         }
@@ -681,7 +721,7 @@ fn relancer(e: &mut Etat, conv: u64, cause: &str) {
 fn ligne_moteur(id: u64, j: Value) {
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
-    if j["type"] == "rate_limit_event" {
+    if j["type"] == "rate_limit_event" && e.conv_du_moteur(id).is_some() {
         maj_usage(e, &j["rate_limit_info"]);
         return;
     }
@@ -762,6 +802,17 @@ fn ligne_moteur(id: u64, j: Value) {
         } else if b["type"] == "tool_result" {
             m.outils.retain(|o| b["tool_use_id"] != o.id.as_str());
             m.taches.retain(|t| t.fond || b["tool_use_id"] != t.outil.as_str());
+        }
+    }
+    // Une commande locale rend directement un résultat à zéro tour, sans
+    // écho ni fragments de texte. Ne pas la remettre dans la file d'attente.
+    if j["type"] == "result" && j["num_turns"] == 0 && m.a_dire.first().is_some_and(|q| commande_locale(q)) {
+        m.a_dire.remove(0);
+        m.consommes += 1;
+        if j["is_error"] != true {
+            if let Some(t) = j["result"].as_str() {
+                dire(conv, json!({ "k": "texte", "t": t.strip_prefix("econome: ").or_else(|| t.strip_prefix("pilote: ")).unwrap_or(t) }));
+            }
         }
     }
     traiter(e, conv, &j);
@@ -854,7 +905,6 @@ fn prechauffer(e: &mut Etat, conv: u64) {
 
 static VEILLE_LANCEE: AtomicBool = AtomicBool::new(false);
 const VEILLE_APRES_MS: u64 = 5 * 60 * 1000;
-const VEILLE_RANGER_MS: u64 = 62 * 60 * 1000;
 
 pub fn demarrer_moteur() {
     {
@@ -875,12 +925,9 @@ pub fn demarrer_moteur() {
                 break;
             }
             let (active, visible, t) = (e.active, VISIBLE.load(Ordering::SeqCst), maintenant_ms());
-            let plusieurs = e.convs.len() > 1;
             for c in e.convs.iter_mut() {
-                // une grosse conversation gardée : econome range sa mémoire avant l'heure, tant que la relire ne coûte presque rien
-                let ranger = plusieurs && c.contexte_tokens > 100_000 && c.moteur.as_ref().is_some_and(|m| m.conv.modele.as_deref() == Some("opus")) && econome_actif().is_some();
                 // une commande tourne encore derrière : l'endormir la tuerait
-                let limite = if c.moteur.as_ref().is_some_and(|m| m.taches.is_empty()) { if ranger { VEILLE_RANGER_MS } else { VEILLE_APRES_MS } } else { 3 * 3600 * 1000 };
+                let limite = if c.moteur.as_ref().is_some_and(|m| m.taches.is_empty()) { VEILLE_APRES_MS } else { 3 * 3600 * 1000 };
                 if c.moteur.is_some() && !c.occupe && !(visible && c.id == active) && t.saturating_sub(c.activite) > limite {
                     tuer_moteur(c);
                     noter(format!("moteur en veille (inactif, fenêtre {})", c.id));
@@ -943,6 +990,12 @@ pub fn fermer(conv: u64) {
     }
 }
 
+// Une commande locale ne doit pas recevoir le titre de la fenêtre active
+// devant le slash, sinon Claude la traite comme une question facturable.
+fn commande_locale(q: &str) -> bool {
+    matches!(q.split_whitespace().next(), Some("/eco" | "/pilote")) && !q.contains(['\r', '\n'])
+}
+
 /// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile, conv }.
 pub fn demander(entree: Value) {
     let conv = {
@@ -957,12 +1010,13 @@ pub fn demander(entree: Value) {
     let d = if let Some(s) = entree.as_str() { json!({ "question": s }) } else { entree };
     let question = d["question"].as_str().unwrap_or("").trim().to_string();
     let fichiers: Vec<String> = d["fichiers"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default();
+    let locale = fichiers.is_empty() && commande_locale(&question);
     let mut texte = question.clone();
     if !fichiers.is_empty() {
         texte = format!("Fichiers joints (chemins) :\n{}\n\n{}", fichiers.iter().map(|f| format!("- {}", f)).collect::<Vec<_>>().join("\n"), texte);
     }
     if let Some(c) = d["contexte"].as_str() {
-        if !c.is_empty() {
+        if !locale && !c.is_empty() {
             texte = format!("{}\n\n{}", c, texte);
         }
     }
@@ -1000,20 +1054,16 @@ pub fn demander(entree: Value) {
         dire(conv, json!({ "k": "erreur", "t": "Claude Code n'a pas pu démarrer." }));
         return;
     };
-    let avant = c.modele_avant.take().filter(|_| m.conv.modele.is_none() && demande_suite(&question));
-    let modele = choisir_modele(&question, m.conv.modele.as_deref().or(avant.as_deref()), !fichiers.is_empty());
-    m.conv.modele = Some(modele.into());
-    if modele == "opus" && !m.conv.econome {
-        let r = if econome_actif().is_some() { String::new() } else { regles_econome() };
-        if !r.is_empty() {
-            texte = format!("{}\n\n{}", r, texte);
-        }
-        m.conv.econome = true;
+    if !locale {
+        let avant = c.modele_avant.take().filter(|_| m.conv.modele.is_none() && demande_suite(&question));
+        let choisi = choisir_modele(&question, m.conv.modele.as_deref().or(avant.as_deref()), !fichiers.is_empty());
+        m.conv.modele = Some(choisi.into());
+        regler_modele(m, choisi);
     }
+    let modele = m.modele.clone();
     if let Some(s) = m.session.clone() {
         e.conv_etat.insert(s, m.conv.clone());
     }
-    regler_modele(m, modele);
     noter(format!("demande ({}) : {}", modele, question.chars().take(80).collect::<String>()));
     let range = m.compacte;
     m.en_cours = true;
@@ -1400,6 +1450,12 @@ pub fn veille_conversation() {
 
 // ───────── historique : conversations + demandes ─────────
 static MINUTEUR_HISTO: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
+fn ecrire_histo(h: &Value) -> std::io::Result<()> {
+    let p = crate::comptes::historique();
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp,h.to_string())?;
+    std::fs::rename(tmp,p)
+}
 fn sauver_histo() {
     let n = {
         let mut m = MINUTEUR_HISTO.lock().unwrap();
@@ -1411,8 +1467,8 @@ fn sauver_histo() {
         if *MINUTEUR_HISTO.lock().unwrap() != n {
             return;
         }
-        let t = ETAT.lock().unwrap().histo.to_string();
-        let _ = std::fs::write(DONNEES.join("historique.json"), t);
+        let e = ETAT.lock().unwrap();
+        let _ = ecrire_histo(&e.histo);
     });
 }
 pub fn memoriser(x: Value) {
@@ -1595,6 +1651,31 @@ mod tests_modele {
 mod tests_econome {
     use super::{demande_suite, echo_de};
     use serde_json::json;
+    #[test]
+    fn un_seul_econome_par_moteur() {
+        let config: serde_json::Value = serde_json::from_str(&super::reglages_moteur().0).unwrap();
+        let plugins = config["enabledPlugins"].as_object().unwrap();
+        assert_eq!(plugins["econome@mes-plugins"], false);
+        assert_eq!(plugins["econome@claude-barre"], false);
+        assert!(!plugins.iter().any(|(k, v)| k.starts_with("econome@") && *v == true));
+    }
+    #[test]
+    fn choix_pilote() {
+        let arret = |v: serde_json::Value| super::pilote_desactive(v.as_object().unwrap());
+        assert!(!arret(json!({})));
+        assert!(!arret(json!({"econome@claude-barre":false})));
+        assert!(arret(json!({"pilote@claude-barre":false})));
+        assert!(!arret(json!({"pilote@mes-plugins":false,"pilote@claude-barre":true})));
+    }
+    #[test]
+    fn commandes_locales() {
+        for q in ["/eco", "/eco on", "/eco off", "/eco score 14", "/pilote", "/pilote off", "/pilote cadre on"] {
+            assert!(super::commande_locale(q));
+        }
+        for q in ["/economie", "explique /eco", "/eco\nmessage", "/piloter", "/pilote\r\nquestion"] {
+            assert!(!super::commande_locale(q));
+        }
+    }
     #[test]
     fn suite_et_echo() {
         for q in ["continue", "ok continue", "reprends là où tu en étais", "on en était où ?", "la suite"] {

@@ -16,6 +16,8 @@ pub static CONNECTE: AtomicBool = AtomicBool::new(false);
 /// état affiché sur la page tant que tout n'est pas prêt
 static ETAT_CONNEXION: LazyLock<Mutex<Value>> = LazyLock::new(|| Mutex::new(json!({ "etat": "verification" })));
 static ENTREE_LOGIN: LazyLock<Mutex<Option<ChildStdin>>> = LazyLock::new(|| Mutex::new(None));
+/// la connexion en attente dans le navigateur, pour pouvoir l'annuler
+static ANNULER: AtomicBool = AtomicBool::new(false);
 static CONNEXION_EN_COURS: AtomicBool = AtomicBool::new(false);
 
 pub fn claude() -> Option<PathBuf> {
@@ -70,11 +72,6 @@ pub fn etat_connexion() -> Value {
     ETAT_CONNEXION.lock().unwrap().clone()
 }
 
-fn connecte(claude: &Path) -> bool {
-    let r = lancer(claude, &["auth", "status", "--json"], Duration::from_secs(30));
-    serde_json::from_str::<Value>(r.out.trim()).ok().and_then(|j| j["loggedIn"].as_bool()).unwrap_or(false)
-}
-
 fn git_bash_present() -> bool {
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
     if Path::new(&pf).join("Git").join("bin").join("bash.exe").exists() {
@@ -118,7 +115,7 @@ pub fn preparer() {
             noter(format!("Git : {}", if r.ok { "installé" } else { "pas installé" }));
         });
     }
-    if connecte(&c) {
+    if crate::comptes::verifier_actif() {
         pret(&c);
     } else {
         noter("connexion : compte Claude pas encore connecté");
@@ -127,81 +124,108 @@ pub fn preparer() {
     }
 }
 
-fn pret(c: &Path) {
+pub fn profil_pret() {
     CONNECTE.store(true, Ordering::SeqCst);
     poser_etat(json!({ "etat": "ok" }));
     crate::moteur::demarrer_moteur();
-    let c = c.to_path_buf();
-    std::thread::spawn(move || plugins(&c));
+}
+
+fn pret(c: &Path) {
+    profil_pret();
+    if crate::comptes::actif() == crate::comptes::PRINCIPAL {
+        let c = c.to_path_buf();
+        std::thread::spawn(move || plugins(&c));
+    }
 }
 
 /// Bouton « Se connecter » : `claude auth login` ouvre la page de connexion Claude dans le navigateur par défaut.
 pub fn se_connecter() {
-    if CONNEXION_EN_COURS.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    connexion(false);
+}
+/// Le CLI garde sa propre connexion. L'ajout n'active pas le profil.
+pub fn ajouter_compte() { connexion(true); }
+pub fn connexion_en_cours() -> bool { CONNEXION_EN_COURS.load(Ordering::SeqCst) }
+pub fn annuler_connexion() { ANNULER.store(true, Ordering::SeqCst); }
+
+fn connexion(ajout: bool) {
+    if CONNEXION_EN_COURS.swap(true, Ordering::SeqCst) { return; }
+    ANNULER.store(false,Ordering::SeqCst);
     let Some(c) = claude() else {
         CONNEXION_EN_COURS.store(false, Ordering::SeqCst);
-        std::thread::spawn(preparer);
+        poser_etat(json!({"etat":"erreur","t":"Claude Code est en cours de préparation."}));
         return;
     };
+    poser_etat(json!({"etat":"attente","ajout":ajout}));
     std::thread::spawn(move || {
-        poser_etat(json!({ "etat": "attente" }));
         let mut cmd = commande(&c);
-        cmd.args(["auth", "login", "--claudeai"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut enfant = match cmd.spawn() {
-            Ok(e) => e,
-            Err(e) => {
-                CONNEXION_EN_COURS.store(false, Ordering::SeqCst);
-                poser_etat(json!({ "etat": "erreur", "t": format!("Claude Code n'a pas pu démarrer ({})", e) }));
-                return;
+        let mut profil = None;
+        let resultat = (|| -> Result<Value,String> {
+            if ajout {
+                profil = Some(crate::comptes::preparer_ajout(&mut cmd)?);
+            } else {
+                crate::comptes::appliquer(&mut cmd);
             }
-        };
-        *ENTREE_LOGIN.lock().unwrap() = enfant.stdin.take();
-        // le lien de connexion (si le navigateur ne s'est pas ouvert, la page propose de le rouvrir)
-        let lire = |mut r: Box<dyn Read + Send>| {
-            std::thread::spawn(move || {
-                let mut tout = String::new();
-                let mut buf = [0u8; 4096];
-                let re = Regex::new(r"https://\S+").unwrap();
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    tout.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if let Some(m) = re.find(&tout) {
-                        let lien = m.as_str().to_string();
-                        if lien.len() > 40 {
-                            poser_etat(json!({ "etat": "attente", "lien": lien }));
+            cmd.args(["auth", "login", "--claudeai"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut enfant = cmd.spawn().map_err(|_|"Impossible de démarrer la connexion Claude.".to_string())?;
+            *ENTREE_LOGIN.lock().unwrap() = enfant.stdin.take();
+            let lire = move |mut r: Box<dyn Read + Send>| {
+                std::thread::spawn(move || {
+                    let mut tout = String::new();
+                    let mut buf = [0u8; 4096];
+                    let re = Regex::new(r"https://(?:claude\.ai|(?:platform\.)?claude\.com|console\.anthropic\.com)/[^\s\x1b]+").unwrap();
+                    while let Ok(n) = r.read(&mut buf) {
+                        if n == 0 { break; }
+                        if tout.len() > 32768 { continue; }
+                        tout.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        if let Some(m) = re.find(&tout) {
+                            if m.as_str().len()>40 && !ANNULER.load(Ordering::SeqCst) {
+                                poser_etat(json!({"etat":"attente","lien":m.as_str(),"ajout":ajout}));
+                            }
                         }
                     }
+                    // Ne jamais écrire le lien OAuth ni les codes dans barre.log.
+                })
+            };
+            let a = enfant.stdout.take().map(|o| lire(Box::new(o)));
+            let b = enfant.stderr.take().map(|o| lire(Box::new(o)));
+            let debut = std::time::Instant::now();
+            let succes = loop {
+                if ANNULER.load(Ordering::SeqCst) || debut.elapsed() > Duration::from_secs(600) {
+                    let _ = enfant.kill(); let _ = enfant.wait(); break false;
                 }
-                noter(format!("connexion : {}", tout.replace('\n', " ").chars().take(300).collect::<String>()));
-            });
-        };
-        if let Some(o) = enfant.stdout.take() {
-            lire(Box::new(o));
-        }
-        if let Some(e) = enfant.stderr.take() {
-            lire(Box::new(e));
-        }
-        let code = enfant.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-        *ENTREE_LOGIN.lock().unwrap() = None;
-        CONNEXION_EN_COURS.store(false, Ordering::SeqCst);
-        noter(format!("connexion terminée (code {})", code));
-        if connecte(&c) {
-            poser_etat(json!({ "etat": "bienvenue" }));
-            crate::montrer_depuis_fil();
-            pret(&c);
-        } else {
-            poser_etat(json!({ "etat": "deconnecte", "t": "La connexion n'a pas abouti. Réessaie." }));
-        }
+                match enfant.try_wait() {
+                    Ok(Some(s)) => break s.success(),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Err(_) => { let _ = enfant.kill(); let _ = enfant.wait(); break false; }
+                }
+            };
+            *ENTREE_LOGIN.lock().unwrap() = None;
+            if let Some(h) = a { let _=h.join(); }
+            if let Some(h) = b { let _=h.join(); }
+            if ANNULER.load(Ordering::SeqCst) { return Ok(json!({"etat":"ok"})) }
+            if !succes { return Err("La connexion n’a pas abouti. Réessaie.".into()); }
+            if let Some(id) = &profil {
+                let (email,meme) = crate::comptes::accueillir(id)?;
+                return Ok(json!({"etat":"bienvenue","ajout":true,"email":email,"meme":meme}));
+            }
+            if !crate::comptes::verifier_actif() { return Err("Vérifie l’adresse du profil dans le navigateur ou choisis un autre compte.".into()) }
+            Ok(json!({"etat":"bienvenue"}))
+        })();
+        if let Some(id) = &profil { crate::comptes::fin_ajout(id); }
+        let etat = resultat.unwrap_or_else(|t| json!({"etat":if ajout {"ajout-rate"} else {"deconnecte"},"t":t}));
+        let bienvenue = etat["etat"]=="bienvenue";
+        CONNEXION_EN_COURS.store(false,Ordering::SeqCst);
+        poser_etat(etat);
+        if bienvenue && !ajout { pret(&c); }
+        if bienvenue && ajout { crate::emettre("comptes",crate::comptes::lister()); }
+        if !ANNULER.load(Ordering::SeqCst) { crate::montrer_depuis_fil(); }
     });
 }
 
 /// Si le navigateur affiche un code à recopier, la page l'envoie ici.
 pub fn code_connexion(code: &str) {
     if let Some(e) = ENTREE_LOGIN.lock().unwrap().as_mut() {
+        if code.len() > 4096 || code.chars().any(|c| c.is_control()) { return; }
         let _ = e.write_all(format!("{}\n", code.trim()).as_bytes());
         let _ = e.flush();
     }
@@ -244,6 +268,11 @@ fn reprendre_reglages() {
 /// et ceux de l'ancienne archive remplacés par ceux-ci. `pluginsVersion` n'est noté que si tout a réussi :
 /// sinon (réseau coupé, Claude Code occupé…), nouvel essai au prochain démarrage de Hey Claude.
 fn plugins(claude: &Path) {
+    // Une mise à jour locale de la barre ne doit pas modifier le catalogue du développeur.
+    let integre = ressource("plugins/econome/hooks/register.ts").is_file() && ressource("plugins/pilote/hooks/register.ts").is_file();
+    if integre && pc_de_developpement() {
+        return;
+    }
     let source = ressource("plugins");
     if !source.exists() {
         return;
@@ -273,7 +302,9 @@ fn plugins(claude: &Path) {
         let ailleurs = ids.iter().any(|i| i.starts_with(&format!("{}@", n)));
         // ni chez nous ni dans l'ancien catalogue : installé seulement la première fois, et pas s'il vient d'ailleurs
         // (après, son absence veut dire que l'utilisateur l'a retiré)
-        if chez_nous || ancien || (!installes && !ailleurs) {
+        // Le moteur a déjà ses deux plugins. Seules les installations
+        // globales précédentes du catalogue nécessitent une mise à jour.
+        if chez_nous || ancien || (!integre && !installes && !ailleurs) {
             a_faire.push((n, chez_nous, ancien));
         }
     }

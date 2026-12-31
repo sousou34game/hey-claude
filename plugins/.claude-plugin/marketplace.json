@@ -1,8 +1,9 @@
 {
   "name": "claude-barre",
+  "description": "Économe et Pilote pour Hey Claude et Claude Code sous Windows.",
   "owner": { "name": "claude-barre" },
   "plugins": [
-    { "name": "econome", "source": "./econome", "description": "Économie de tokens : cartes du code, routeur de modèle et d'effort, compaction, /eco" },
-    { "name": "pilote", "source": "./pilote", "description": "Contrôle du PC Windows : capture d'écran, souris, clavier (arrêt d'urgence : souris coin haut-gauche)" }
+    { "name": "econome", "source": "./econome", "description": "Sélection locale du code utile, lectures bornées, mémoire et mesures avec /eco" },
+    { "name": "pilote", "source": "./pilote", "description": "Contrôle du PC Windows : capture d'écran, souris, clavier (arrêt par Échap ou /pilote off)" }
   ]
 }

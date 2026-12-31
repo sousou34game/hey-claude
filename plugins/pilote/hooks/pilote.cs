@@ -319,8 +319,11 @@ public static class Pilote {
       }
       if (cmd == "rendre") { Tour.Rendre(); return "{\"ok\":true}"; }
       if (cmd == "penser") {   // penser, fil, modèle, effort, consigne, texte, image ou -, temps maximal
-        var c = Stopwatch.StartNew(); int n; string t = Cerveau.Penser(a[1], a[2], a[3], U(a[4]), U(a[5]), a[6] == "-" ? null : a[6], I(a[7]), out n);
-        return "{\"ok\":true,\"texte\":" + J(t) + ",\"ms\":" + c.ElapsedMilliseconds + ",\"sortie\":" + n + "}";
+        var c = Stopwatch.StartNew(); Cerveau.Mesure m;
+        string t = Cerveau.Penser(a[1], a[2], a[3], U(a[4]), U(a[5]), a[6] == "-" ? null : a[6], a.Length > 8 ? a[8] : "", I(a[7]), out m);
+        return "{\"ok\":true,\"texte\":" + J(t) + ",\"ms\":" + c.ElapsedMilliseconds + ",\"sortie\":" + m.sortie +
+          ",\"entree\":" + m.entree + ",\"lecture\":" + m.lecture + ",\"ecriture\":" + m.ecriture +
+          ",\"connue\":" + (m.connue ? "true" : "false") + ",\"identique\":" + (m.identique ? "true" : "false") + "}";
       }
       if (cmd == "chauffer") { Cerveau.Chauffer(a[1], a[2], U(a[3])); return "{\"ok\":true}"; }
       if (cmd == "oublier") { Cerveau.Oublier(a[1]); return "{\"ok\":true}"; }

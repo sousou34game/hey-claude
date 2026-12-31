@@ -175,6 +175,7 @@ function construire(t) {
     else if ('etapes' in b.dataset) voirEtapes(t)
     else if ('stop' in b.dataset) arreterDerriere()
     else if ('refaire' in b.dataset) window.envoyerTexte(t.q)
+    else if ('compte' in b.dataset) montrerVue('comptes')
   })
   filEl.append(t.el)
 }
@@ -238,7 +239,7 @@ function dessinerTour(t) {
   x.suite.hidden = !(la || liste); x.ecran.hidden = !la; peindreEcran(x.ecran, la, true); poser(x.schema, liste)
   x.suite.classList.toggle('sans-ecran', !la); x.suite.classList.toggle('sans-liste', !liste); x.suite.classList.toggle('large', !!la && la.genre === 'film')
   dessinerFilms(t, x.films)
-  poser(x.attend, t.etat === 'erreur' ? `<div class="rate-bloc" title="${echapper(t.erreur[2] || '')}"><p>${echapper(t.erreur[0])}</p><span>${echapper(t.erreur[1])}</span><button type="button" class="contour" data-refaire>Réessayer</button></div>`
+  poser(x.attend, t.etat === 'erreur' ? `<div class="rate-bloc" title="${echapper(t.erreur[2] || '')}"><p>${echapper(t.erreur[0])}</p><span>${echapper(t.erreur[1])}</span>${t.erreur[3] ? `<button type="button" class="noir" data-compte>Changer de compte</button>` : ''}<button type="button" class="contour" data-refaire>Réessayer</button></div>`
     : q ? `<p>${q.avant ? enLigne(q.avant) + ' ' : ''}<b>${enLigne(q.q)}</b></p>${q.simple ? '<div class="choix"><button type="button" class="noir" data-dire="Oui, vas-y">Oui, vas-y</button><button type="button" class="contour" data-dire="Non">Non</button></div>' : ''}` : '')
   x.attend.hidden = !x.attend._h
   x.attend.classList.toggle('seul', x.texte.parentElement.hidden)

@@ -1,7 +1,7 @@
 // La sonnette : prévient l'utilisateur quand on a besoin de lui, ou quand il y a quelque chose à venir voir.
 // Le son passe par PowerShell : $.audio.play ne joue rien dans un terminal Windows.
-import { E, R, T, f, k, texteOutil, type $ } from './etat.ts'
-import { noter, popup } from './base.ts'
+import { E, R, T, f, k, texteOutil, type $ } from '../etat.ts'
+import { noter, popup } from '../base.ts'
 import { annoncer } from './attentes.ts'
 
 export type Sonnerie = 'besoin' | 'montrer'
@@ -38,7 +38,7 @@ async function jouer($: $, genre: Sonnerie): Promise<string> {
 export async function sonnerFin($: $, raison: string, reponse: string) {
   if (raison === 'aborted' || !E.debutDemande) return
   if (raison !== 'answer') { await sonner($, 'besoin', 'Claude s’est arrêté sur une erreur'); return }
-  if (E.finSonnee || enAttente || E.ouvriers.size || E.recherches.length || E.finTour - E.debutDemande < R.SONNETTE_MS) return
+  if (E.finSonnee || enAttente || E.recherches.length || E.finTour - E.debutDemande < R.SONNETTE_MS) return
   E.finSonnee = true
   await sonner($, 'montrer', `Terminé en ${Math.round((E.finTour - E.debutDemande) / 60000) || 1} min : ${reponse.replace(/[*#`>|]/g, '').trim().slice(0, 140)}`)
 }

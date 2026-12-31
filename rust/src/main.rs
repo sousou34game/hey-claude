@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod appel;
+mod comptes;
 mod distant;
 mod fenetres;
 mod film;
@@ -677,6 +678,26 @@ async fn code_connexion(code: String) {
     installation::code_connexion(&code);
 }
 #[tauri::command]
+async fn comptes_liste() -> Value {
+    comptes::lister()
+}
+#[tauri::command]
+async fn compte_changer(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || comptes::changer(&id)).await.map_err(|_| "Impossible de changer de compte.".to_string())?
+}
+#[tauri::command]
+async fn compte_retirer(id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || comptes::retirer(&id)).await.map_err(|_| "Impossible de retirer le compte.".to_string())?
+}
+#[tauri::command]
+async fn compte_ajouter() {
+    installation::ajouter_compte();
+}
+#[tauri::command]
+async fn connexion_annuler() {
+    installation::annuler_connexion();
+}
+#[tauri::command]
 async fn reessayer() {
     std::thread::spawn(installation::preparer);
 }
@@ -739,7 +760,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, activer, fermer, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
             voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
-            montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer
+            montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer,
+            comptes_liste, compte_changer, compte_retirer, compte_ajouter, connexion_annuler
         ])
         // les films des essais, et le direct : http://film.localhost/…
         .register_asynchronous_uri_scheme_protocol("film", |_, q, rendre| {

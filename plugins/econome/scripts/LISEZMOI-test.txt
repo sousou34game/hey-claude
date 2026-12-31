@@ -1,3 +1,0 @@
-Test de bout en bout : node scripts/tester.mjs <claude.exe> <cwd> <scenario.json> <sortie.jsonl>
-scenario = [{"texte":"…","pauseAvantMs":0,"resultats":1,"maxMs":400000}] ; écrire le JSON avec Python (échappements).
-Le pilote met ECONOME_TEST=1. Projet jetable + leçon temporaire [nom-projet] à retirer ensuite.

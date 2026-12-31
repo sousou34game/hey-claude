@@ -40,6 +40,23 @@ export function plagesDe(cmd: string, cwd: string, home = ''): Plage[] {
   }
   return out
 }
+// fichiers de code qu'une commande ouvre (cat, head, sed -n, grep, Get-Content…), dans l'ordre
+export function fichiersLus(cmd: string, cwd: string, home = ''): string[] {
+  const out: string[] = []
+  let base = cwd
+  for (const bout of sansHeredoc(cmd).split(/[;&|\n]+/)) {
+    const cd = /^\s*\(?\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(bout)
+    if (cd) { base = joindre(base, (cd[1] ?? cd[2] ?? cd[3])!, home); continue }
+    if (!/^\s*(?:cat|head|tail|sed|less|nl|cut|grep|rg|awk|type|gc|Get-Content|Select-String)\b/i.test(bout)) continue
+    for (const m of bout.matchAll(/"([^"\n]+)"|'([^'\n]+)'|([^\s"'<>]+)/g)) {
+      const p = (m[1] ?? m[2] ?? m[3])!
+      if (/[$*{}()|\s]/.test(p.replace(/ (?=[^/\\]*[/\\])/g, '')) || !/[\w)-]\.(tsx?|jsx?|mjs|cjs|css|scss|html?|vue|svelte|py|rs|go|luau?|cs|gd|ps1|json|toml|md)$/i.test(p)) continue
+      const x = joindre(base, p, home)
+      if (!out.includes(x)) out.push(x)
+    }
+  }
+  return out.slice(0, 8)
+}
 // plages voisines ou superposées d'un même fichier réunies (l'ordre d'arrivée est gardé)
 export function fusionner(plages: Plage[], ecart = 12): Plage[] {
   const out: Plage[] = []
@@ -91,7 +108,7 @@ const RATE = new RegExp([
   MOT("moche|horrible|nul|nulle|degueu(lasse)?|dégueu(lasse)?|n.importe quoi|imp(o|r|ro|or)te quoi"),
   MOT("crash|crashe|crach[ée]|plant[ée]|plante|bugg?[ée]?|bugs|erreurs?|cass[ée]e?"),
   MOT("([ée]cran|page|fen[eê]tre|tout|c.?est|est) (noire?|blanche?|blanc|vide)"),
-  MOT("rien ne|arr[eê]te|c.?est quoi (encore|se|ce|cette|ces)"),
+  MOT("rien ne|arr[eê]te|c.?est quoi (encore|(se|ce|cette|ces)(?! (projet|fichier|dossier|site|jeu|outil|mot|commande|option|plugin|r[ée]glage|logiciel|appli)))"),
   MOT("t.?as (pas|rien|oubli[ée])|ta pas|tu as oubli[ée]|j.avais dit|je t.ai dit"),
   '^\\s*(non|nan)[ ,]+(?!c.?bg?v?o?n|c.?est bon|merci|rien|t.inqui)',
 ].join('|'), 'iu')
@@ -101,7 +118,7 @@ export function signalEchec(texte: string): boolean {
 }
 
 // ───────── commandes lentes : reconnues par les scripts qu'elles lancent, avec la durée des fois précédentes ─────────
-export function sansHeredoc(cmd: string): string { return cmd.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\s*\1\b/g, ' ') }
+export function sansHeredoc(cmd: string): string { return cmd.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n[ \t]*\1[ \t]*(?=\r?\n|$)/g, ' ') }
 // « find / … », « find ~ … » sans limite de temps ni de profondeur : des dizaines de minutes sur ce PC
 export function rechercheSansFin(cmd: string): boolean {
   const c = sansHeredoc(cmd)

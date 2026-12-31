@@ -1,3 +1,4 @@
+import { mesurer } from './base.ts'
 // Leçons tirées des ratés, et recettes de commandes apprises des sessions passées.
 import { E, PETIT_MODELE, RECETTES_TOUS_LES, SONNET, ajouter, f, fc, maintenant, projetCourant, type $ } from './etat.ts'
 import { appelPetit, lancerNode, lire, noter, popup, stats } from './base.ts'
@@ -11,7 +12,7 @@ export async function leconDuMessage($: $, texte: string, conclusion: string, co
     const r = await appelPetit($, SYSTEME_LECON, `<contexte>\n${contexte.slice(0, 1500) || '(aucun)'}\n</contexte>\n<derniere_reponse>\n${c}\n</derniere_reponse>\n<message>\n${texte.slice(0, 3000)}\n</message>`, PETIT_MODELE, 160, 30000)
     let lecon = String(r.lecon ?? '').replace(/\s+/g, ' ').trim().slice(0, 220)
     if (!lecon) return
-    const nom = projetCourant()
+    const nom = E.toile && E.toile !== 'divers' ? E.toile : projetCourant()
     const portee = /^\[projet\]/i.test(lecon) && nom ? nom : 'global'
     lecon = lecon.replace(/^\[(global|projet)\]\s*/i, '')
     await $.fs.write(f('lecons-brouillon.md'), (await lire($, f('lecons-brouillon.md'))) + `- [${portee}] (${new Date().toISOString().slice(0, 10)}) ${lecon}\n`)
@@ -51,9 +52,7 @@ export async function consolider($: $) {
       system: [{ text: SYSTEME_CONSOLIDER, cache: true }],
       prompt: `AUJOURD'HUI : ${new Date().toISOString().slice(0, 10)}\n\n<carnet_actuel>\n${actuel.trim() || '(vide)'}\n</carnet_actuel>\n\n<nouvelles_lecons>\n${brouillon.trim()}\n</nouvelles_lecons>`,
     })
-    const s = await stats($)
-    if (rep.isAnswered) ajouter(s.routeur, rep.usage)
-    await $.store.set(E.mesure, s)
+    if (rep.isAnswered) await mesurer($, s => ajouter(s.routeur, rep.usage), true)
     if (!rep.isAnswered) throw new Error(rep.reason)
     const lignes = rep.text.split('\n').map(l => l.trim()).filter(l => /^- \[[^\]]+\] \(×\d+, \d{4}-\d{2}-\d{2}\) .+/.test(l))
     if (!lignes.length && !/^\s*VIDE\s*$/.test(rep.text)) throw new Error('réponse hors format')
@@ -76,7 +75,7 @@ export async function recettes($: $) {
   if (Date.now() - derniere < RECETTES_TOUS_LES) return
   await $.store.set('recettesDate', Date.now())
   try {
-    const r = await lancerNode($, [`${E.scripts}/recettes.mjs`, `${E.home}/.claude/projects`, '10'], 120000)
+    const r = await lancerNode($, [`${E.scripts}/recettes.mjs`, `${E.profil}/projects`, '10'], 120000)
     const digest = String(r.digest ?? '')
     if (!r.ok || digest.length < 500) return
     const actuelles = await lire($, f('outils/RECETTES.md'))
@@ -85,9 +84,7 @@ export async function recettes($: $) {
       system: [{ text: SYSTEME_RECETTES, cache: true }],
       prompt: `<recettes_actuelles>\n${actuelles.trim() || '(aucune)'}\n</recettes_actuelles>\nGarde les recettes actuelles encore valables (au plus 10 en tout), corrige-les si les commandes ont changé.\n\n<commandes>\n${digest}\n</commandes>`,
     })
-    const s = await stats($)
-    if (rep.isAnswered) ajouter(s.routeur, rep.usage)
-    await $.store.set(E.mesure, s)
+    if (rep.isAnswered) await mesurer($, s => ajouter(s.routeur, rep.usage), true)
     if (!rep.isAnswered || /^\s*VIDE\s*$/.test(rep.text) || !rep.text.includes('### ')) return
     const texte = rep.text.slice(rep.text.indexOf('### '))
     await $.fs.write(f('outils/RECETTES.md'), `# Recettes apprises automatiquement (econome, ${maintenant()})\n\n${texte.trim()}\n`)

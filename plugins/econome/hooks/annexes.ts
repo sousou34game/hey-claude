@@ -1,7 +1,9 @@
+import { mesurer } from './base.ts'
 // Outils qui travaillent hors de la conversation : gros fichiers, images, web, souvenirs.
 import { E, RECHERCHE, SONNET, T, ajouter, f, texteOutil, type $ } from './etat.ts'
-import { lancerNode, lire, memoriser, noter, stats } from './base.ts'
-import { commencer, finir, voirFichier } from './attentes.ts'
+import { lancerNode, lire, noter, stats } from './base.ts'
+import { memoriser } from './noyau.ts'
+import { commencer, finir, voirFichier } from './vscode/attentes.ts'
 
 
 // travail long hors du hook : un claude -p annexe, lancé par $.process.run (un appel $ en cours ne compte pas
@@ -12,7 +14,7 @@ export async function claudeAnnexe($: $, prompt: string, outils: string, ms = 30
   const exe = await trouverClaude($)
   if (!reglagesAnnexe) {
     const plugins: Record<string, boolean> = {}
-    try { for (const c of Object.keys((JSON.parse(await lire($, `${E.home}/.claude/settings.json`)) as { enabledPlugins?: Record<string, boolean> }).enabledPlugins ?? {})) plugins[c] = false } catch { /* réglages illisibles */ }
+    try { for (const c of Object.keys((JSON.parse(await lire($, `${E.profil}/settings.json`)) as { enabledPlugins?: Record<string, boolean> }).enabledPlugins ?? {})) plugins[c] = false } catch { /* réglages illisibles */ }
     plugins['econome@mes-plugins'] = false
     reglagesAnnexe = JSON.stringify({ enabledPlugins: plugins })
   }
@@ -54,9 +56,7 @@ export async function lireEtRepondre($: $, e: Record<string, unknown>) {
     system: 'Tu réponds pour un assistant de code qui N\'A PAS ces fichiers dans son contexte. Réponds précisément à la question : chemins et numéros de ligne exacts, noms exacts, extraits de code courts seulement quand ils sont indispensables. Si la réponse n\'est pas dans les fichiers, dis-le.',
     prompt: `${corpus}\n\nQUESTION : ${question}`,
   })
-  const s = await stats($)
-  if (rep.isAnswered) ajouter(s.routeur, rep.usage)
-  await $.store.set(E.mesure, s)
+  if (rep.isAnswered) await mesurer($, s => ajouter(s.routeur, rep.usage), true)
   if (!rep.isAnswered) return { deny: `lecture déportée impossible (${rep.reason})` }
   T.loupe.appels++
   T.loupe.gagne += Math.max(0, corpus.length - rep.text.length) / 3.5
@@ -101,7 +101,7 @@ export async function souvenir($: $, e: Record<string, unknown>) {
   const question = String(e.question ?? '')
   if (!question) return { deny: 'Donne la question.' }
   T.souvenirs.appels++
-  try { await lancerNode($, [`${E.scripts}/souvenirs.mjs`, 'index', `${E.home}/.claude/projects`, f('souvenirs')], 120000) } catch { /* index d'hier */ }
+  try { await lancerNode($, [`${E.scripts}/souvenirs.mjs`, 'index', `${E.profil}/projects`, f('souvenirs')], 120000) } catch { /* index d'hier */ }
   const r = await lancerNode($, [`${E.scripts}/souvenirs.mjs`, 'chercher', f('souvenirs'), f('carnets'), question], 60000)
   const ex = (r.extraits as { source: string; texte: string }[] | undefined) ?? []
   if (!ex.length) return texteOutil('Aucun souvenir trouvé pour cette question (mots-clés absents de l\'historique).')
@@ -110,6 +110,7 @@ export async function souvenir($: $, e: Record<string, unknown>) {
     system: 'On te donne des extraits d\'anciennes conversations entre un utilisateur (U) et son assistant de code (A). Réponds à la question à partir d\'eux seulement : faits, chemins, commandes, décisions, avec la date. Si les extraits ne répondent pas, dis-le en une phrase.',
     prompt: ex.map(x => `--- ${x.source}\n${x.texte}`).join('\n\n') + `\n\nQUESTION : ${question}`,
   })
+  if (rep.isAnswered) await mesurer($, s => ajouter(s.routeur, rep.usage), true)
   if (!rep.isAnswered) return texteOutil(ex.slice(0, 3).map(x => `--- ${x.source}\n${x.texte}`).join('\n\n'))
   T.souvenirs.trouves++
   return texteOutil(rep.text)
