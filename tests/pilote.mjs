@@ -30,7 +30,7 @@ test('les positions invalides et le texte manquant sont rejetés', () => {
 })
 
 let numero=0
-async function session({hey=true, reponses=[], nom='OK', titre='Exercice'}={}) {
+async function session({hey=true, reponses=[], nom='OK', titre='Exercice', lecture, horloge=()=>Date.now()}={}) {
   const {register}=await import('../plugins/pilote/hooks/register.ts?test='+ ++numero)
   const hooks={}, outils=[], lancements=[], appels=[], fichiers=new Map()
   register((evenement,...args)=>{
@@ -40,6 +40,7 @@ async function session({hey=true, reponses=[], nom='OK', titre='Exercice'}={}) {
   const reponse=args=>{
     appels.push(args)
     const cmd=args[0]
+    if(cmd==='ocr-repere' && lecture) return lecture(args)
     if(cmd==='tour') return {ok:true,pris:true}
     if(cmd==='capture')return {ok:true,titre,ox:0,oy:0,iw:200,ih:300,echelle:1}
     if(cmd==='sous')return {ok:true,nom,type:'bouton',rect:[0,0,20,20]}
@@ -54,7 +55,7 @@ async function session({hey=true, reponses=[], nom='OK', titre='Exercice'}={}) {
     fs:{exists:async()=>true,stat:async()=>({size:1,mtimeMs:5}),
       write:async(k,v)=>fichiers.set(k.split('/').pop(),v),
       read:async(k,o)=>o?.as==='bytes'?{base64:'AQID'}:''},
-    clock:{now:async()=>Date.now(),after:(ms,f)=>{if(ms!==50&&ms!==300)setImmediate(f)},every(){}},
+    clock:{now:async()=>horloge(),after:(ms,f)=>{if(ms!==50&&ms!==300)setImmediate(f)},every(){}},
     tool:{register:async spec=>outils.push(spec)},
     command:{register:async()=>{}},agent:{register:async()=>{}},
     process:{spawn:async function*({argv}){
@@ -122,4 +123,46 @@ test('le diagnostic totalise entrée, cache et sortie sans enregistrer le conten
   assert.deepEqual(JSON.parse(json).usage,{entree:24,lecture:16,ecriture:14,sortie:8,images:1,identiques:1,inconnus:0})
   assert.equal(s.lancements.length,2)
   assert.ok(s.appels.filter(a=>a[0]==='penser').every(a=>a[8]))
+})
+
+const etiquette=(valeur,y=100,bande=false)=>({
+  ok:true,cadreLecture:'fenetre-A',bande,lignes:[['Référence : '+valeur,20,y,240,20]]
+})
+const relever=(s,agentId)=>s.outil('faire',{but:'Lire une référence',lecture:'Référence',agentId})
+test('la seconde lecture réutilise la position, jamais la valeur',async()=>{
+  const s=await session({lecture:a=>a.length===1?etiquette('A'):etiquette('B',100,true)})
+  assert.match((await relever(s)).result[0].text,/Référence : A/)
+  assert.match((await relever(s)).result[0].text,/Référence : B/)
+  assert.deepEqual(s.appels.map(a=>a[0]),['ocr-repere','ocr-repere'])
+  assert.deepEqual(s.appels[1].slice(1),['fenetre-A','100','20'])
+})
+test('libellé déplacé, retour à la fenêtre complète puis nouvelle position',async()=>{
+  const s=await session({lecture:a=>a.length===4?{...etiquette(''),bande:true,lignes:[]}:etiquette('nouveau',a.length===1?100:320)})
+  await relever(s)
+  assert.match((await relever(s)).result[0].text,/nouveau/)
+  await relever(s)
+  assert.deepEqual(s.appels[2].slice(1),['verifier','fenetre-A'])
+  assert.deepEqual(s.appels[3].slice(1),['fenetre-A','320','20'])
+})
+test('chaque fil garde sa position et clear vide tous les indices',async()=>{
+  const s=await session({lecture:()=>etiquette('A')})
+  await relever(s,'a');await relever(s,'b');await relever(s,'a')
+  await s.appeler('clear');await relever(s,'a')
+  assert.deepEqual(s.appels.map(a=>a.length),[1,1,4,1])
+})
+test('les indices expirent et un changement de fenêtre interrompt la relecture',async()=>{
+  let t=1000
+  const s=await session({horloge:()=>t,lecture:a=>a.length===1?etiquette('A'):{ok:false,erreur:'Fenêtre différente'}})
+  await relever(s);t+=120000;await relever(s)
+  assert.match((await relever(s)).deny,/Fenêtre différente/)
+  assert.deepEqual(s.appels.map(a=>a.length),[1,1,4])
+})
+test('requête ambiguë, vide ou arrêtée, aucun geste automatique',async()=>{
+  const s=await session({lecture:()=>({...etiquette(''),lignes:[...etiquette('A').lignes,...etiquette('B').lignes]})})
+  assert.match((await relever(s)).result[0].text,/Plusieurs/)
+  assert.ok((await s.outil('faire',{but:'test',lecture:''})).deny)
+  assert.ok((await s.outil('faire',{but:'test',lecture:'Nom',fenetre:'autre'})).deny)
+  await s.appeler('pilote',{args:'off'})
+  assert.match((await relever(s)).deny,/arrêté/)
+  assert.equal(s.appels.length,1)
 })

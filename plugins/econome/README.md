@@ -1,4 +1,4 @@
-# Économe 2.5.0 pour Hey Claude
+# Économe 2.5.1 pour Hey Claude
 
 Le moteur de Hey Claude charge ce dossier uniquement dans son processus Claude Code. La commande /eco affiche les mesures, /eco off suspend le traitement et /eco on le réactive. Pour repartir sans le texte déjà présent, ouvrir une nouvelle conversation.
 

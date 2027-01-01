@@ -159,6 +159,20 @@ public static class Pilote {
   // ce qui se trouve sous un point : le bouton ou le champ (ou son parent quand le point tombe sur son texte), sa place, et ce qu'il contient
   // mode (facultatif) : 2 = nouvelle série, 1 = retenir ce champ, 3 = série en cours : un champ caché par une liste flottante reste lisible
   static readonly Dictionary<string, AutomationElement> Connus = new Dictionary<string, AutomationElement>();
+  // Un seul aller-retour HTTP pour une série de lectures. UI Automation
+  // reste séquentiel. Le lot ne peut contenir aucune action.
+  internal static string SousLot(string[] a, Func<string[],string> lire, Func<bool> stop) {
+    if (a.Length < 6 || a.Length > 30 || a.Length % 2 != 0 || (a[1] != "2" && a[1] != "3"))
+      throw new ArgumentException("Liste de champs invalide");
+    var reponses = new List<string>();
+    for (int i = 2; i < a.Length; i += 2) {
+      if (stop()) return ",\"stop\":true";
+      string mode = (a[1] == "2" && i > 2) ? "1" : a[1];
+      string champ = lire(new [] {"sous",a[i],a[i+1],mode});
+      reponses.Add("{\"ok\":true" + champ + "}");
+    }
+    return stop() ? ",\"stop\":true" : ",\"champs\":[" + String.Join(",",reponses) + "]";
+  }
   static string Sous(string[] a) {
     string nom = "", type = "", val = null, coche = "", cle = a[1] + "," + a[2]; bool secret = false; var r = System.Windows.Rect.Empty;
     int mode = a.Length > 3 ? I(a[3]) : 0; AutomationElement connu = null, vu = null;
@@ -329,14 +343,20 @@ public static class Pilote {
       if (cmd == "oublier") { Cerveau.Oublier(a[1]); return "{\"ok\":true}"; }
       if (cmd == "calme") return Calme(a);
       if (cmd == "ping") return "{\"ok\":true,\"pid\":" + Process.GetCurrentProcess().Id + "}";
-      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres" || cmd == "ocr" || cmd == "present" || cmd == "attendre-que" || cmd == "sous" || cmd == "mot";
+      bool lecture = cmd == "capture" || cmd == "elements" || cmd == "titre" || cmd == "fenetres" || cmd == "ocr" || cmd == "ocr-repere" || cmd == "present" || cmd == "attendre-que" || cmd == "sous" || cmd == "sous-lot" || cmd == "mot";
       if (!lecture) { cacheElts = null; NomsProc.Clear(); }
       if (!lecture && Urgence()) return "{\"ok\":false,\"urgence\":true}";
       string extra = "";
       switch (cmd) {
         case "titre": break;
         case "sous": extra = Sous(a); break;
+        case "sous-lot": {
+          long debutLot = Tour.T;
+          extra = SousLot(a, Sous, () => Tour.Arrete(debutLot));
+          break;
+        }
         case "ocr": extra = OcrJson(a); break;
+        case "ocr-repere": extra = OcrRepere(a); break;
         case "mot": extra = ",\"nom\":" + J(Mot(I(a[1]), I(a[2]))); break;
         case "present": extra = Present(a); break;
         case "attendre-que": extra = AttendreQue(a); break;
@@ -703,6 +723,38 @@ public static class Pilote {
       court = dx + dy; mieux = t;
     }
     return System.Text.RegularExpressions.Regex.Replace(mieux, @"^(?:[QOPp0©®•·] )+(?=\p{Lu}\p{Ll})", "");   // la loupe et les petites icônes lues comme des lettres
+  }
+
+  // Réutiliser uniquement la hauteur du libellé. La bande reste dans la
+  // fenêtre active et s'étend sur toute sa largeur pour lire la valeur.
+  internal static int[] Bande(int[] z, int ligne, int hauteur) {
+    if (hauteur < 1 || hauteur > 160 || ligne < z[1] || ligne >= z[1] + z[3]) return z;
+    int marge = Math.Max(48, 2 * hauteur);
+    int haut = Math.Max(z[1], ligne - marge);
+    int bas = Math.Min(z[1] + z[3], ligne + hauteur + marge);
+    if ((bas - haut) * 2 >= z[3]) return z;
+    return new [] { z[0], haut, z[2], bas - haut };
+  }
+
+  static string CadreLecture(int[] zone) {
+    var fenetre = GetForegroundWindow();
+    uint pid; GetWindowThreadProcessId(fenetre, out pid);
+    RECT r;
+    if (fenetre == IntPtr.Zero || !GetWindowRect(fenetre, out r) || r.R - r.L < 20 || r.B - r.T < 20 ||
+        zone[0] < r.L || zone[1] < r.T || zone[0]+zone[2] > r.R || zone[1]+zone[3] > r.B)
+      throw new Exception("Fenêtre active illisible");
+    return Convert.ToBase64String(Encoding.UTF8.GetBytes(fenetre + "|" + pid + "|" + String.Join(",", zone) + "|" + Titre()));
+  }
+
+  static string OcrRepere(string[] a) {
+    var z = ZoneFenetre();
+    var cle = CadreLecture(z);
+    if (a.Length == 3 && a[1] == "verifier" && a[2] != cle)
+      throw new Exception("Fenêtre différente pendant la relecture");
+    var cible = a.Length == 4 && a[1] == cle ? Bande(z,I(a[2]),I(a[3])) : z;
+    var lu = OcrJson(new [] { "ocr", cible[0].ToString(), cible[1].ToString(), cible[2].ToString(), cible[3].ToString() });
+    if (cle != CadreLecture(ZoneFenetre())) throw new Exception("La fenêtre a changé pendant la lecture");
+    return lu + ",\"cadreLecture\":" + J(cle) + ",\"bande\":" + (Object.ReferenceEquals(z,cible) ? "false" : "true");
   }
 
   static string OcrJson(string[] a) {
