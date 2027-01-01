@@ -326,7 +326,7 @@ const enBas = () => filEl.scrollHeight - filEl.scrollTop - filEl.clientHeight < 
 function suivreBas(force) { if (force || enBas()) filEl.scrollTop = filEl.scrollHeight }
 function revenirDirect() { choisi = null; vueChoisie = null; dessinerSuivi(); suivreBas(true) }
 $('#direct').onclick = revenirDirect
-function viderFil() { tours = []; choisi = vueChoisie = null; F.vu = F.vuDe = null; F.derriere = []; F.statut = ''; F.pense = 0; filEl.textContent = ''; dessinerSuivi() }
+function viderFil() { F.suivant = null; F.profilTravail = null; tours = []; choisi = vueChoisie = null; F.vu = F.vuDe = null; F.derriere = []; F.statut = ''; F.pense = 0; filEl.textContent = ''; dessinerSuivi() }
 function redessinerTout() { for (const W of fenetres) avec(W, () => tours.forEach(dessinerTour)); dessinerSuivi(); for (const W of fenetres) avec(W, () => suivreBas(true)); battre() }
 
 document.addEventListener('click', e => {

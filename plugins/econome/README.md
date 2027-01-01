@@ -1,4 +1,4 @@
-# Économe 2.5.2 pour Hey Claude
+# Économe 2.5.3 pour Hey Claude
 
 Économe est désactivé par défaut, y compris dans Hey Claude. Un choix explicite reste enregistré par profil. La commande /eco affiche l’état, /eco on active le traitement et /eco off le suspend. Pour repartir sans le texte déjà présent, ouvrir une nouvelle conversation. Le choix du modèle dans Hey Claude reste celui de la barre, même quand Économe est activé.
 

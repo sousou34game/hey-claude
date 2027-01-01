@@ -1,6 +1,6 @@
 {
   "name": "econome",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "author": { "name": "Hey Claude" },
   "repository": "https://github.com/sousou34game/hey-claude",
   "description": "Sélection locale du code utile, lectures bornées, mémoire et mesures par étape pour Hey Claude.",

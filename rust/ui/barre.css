@@ -572,3 +572,10 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
   #haut .lien { font-size: 13px }
 }
 @media (max-width: 940px) { #haut .raccourci-compte span { display: none } }
+
+/* Changement de compte sans interrompre une réponse */
+#partage { margin: 0 0 16px; padding: 14px 16px; border-radius: 18px; background: var(--puits); font-size: 14px }
+#reunir { margin-top: 10px }
+#relais { display: flex; flex: 0 0 100%; min-width: 0; align-items: center; padding: 10px 12px 0; gap: 12px; color: var(--doux); font-size: 13px }
+#relais span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#relais button { color: var(--soleil-texte); font-weight: 600 }

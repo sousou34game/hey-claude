@@ -32,6 +32,7 @@
     ouvrirLien: u => inv('ouvrir_lien', { u }),
     usage: () => inv('usage'),
     comptes: () => inv('comptes_liste'),
+    reunirConversations: () => inv('reunir_conversations'),
     compteChanger: id => inv('compte_changer', { id }),
     compteRetirer: id => inv('compte_retirer', { id }),
     compteAjouter: () => inv('compte_ajouter'),

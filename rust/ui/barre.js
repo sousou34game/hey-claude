@@ -25,6 +25,18 @@ const penser = (t, oui) => { const w = t.travaux[t.travaux.length - 1]; if (!oui
 
 function recevoir(m) {
   if (m.k === 'film') return recevoirFilm(m)
+  if (m.k === 'compte-occupe') {
+    const t = courant()
+    if (t?.envoi?.question === m.q) {
+      F.suivant = t.envoi
+      tours.pop(); mettreOccupe(false); redessinerTout()
+    } else if (t?.ajouts?.at(-1) === m.q) {
+      t.ajouts.pop()
+      if (F === active && !saisie.value) saisie.value = m.q
+      else F.brouillon = m.q
+    }
+    avis(m.t); majEnvoyer(); return
+  }
   // on vient d'arrêter : ce qui arrive encore de l'ancienne réponse ne compte plus
   if (F.finsAttendues) { if (m.k === 'fin' && m.arrete) { F.finsAttendues--; return } if (m.k !== 'debut') return; F.finsAttendues = 0 }
   let t = courant(); F.signe = Date.now()
@@ -37,6 +49,8 @@ function recevoir(m) {
       if (m.mobile) { if (F === active) VOIX.stop(); t = nouveauTour(m.q, { mobile: true }) } else if (!t || t.etat !== 'cours') t = nouveauTour(m.q || '')
       t.debut = Date.now()
     }
+    if (!m.suite) F.profilTravail = t.profil || profilModele
+    delete t.envoi
     t.modele = m.modele; F.statut = ''; F.pense = 0
     ditJusqua = 0; texteDit = ''; commente = false; derniereAnnonce = 0
     mettreOccupe(true); tours.forEach(dessinerTour)
@@ -109,6 +123,7 @@ function recevoir(m) {
     case 'fin': finir(t, m.arrete, m.echap); break
   }
   dessiner(); majEnvoyer()
+  if (F.suivant && !F.occupe && !F.derriere.length) envoyerSuite(F)
 }
 // un tour ne se termine (et ne s'enregistre) qu'une fois
 function finir(t, arrete, echap) {
@@ -117,7 +132,7 @@ function finir(t, arrete, echap) {
   t.duree = (n - t.debut) / 1000; t.echap = !!echap
   t.etat = t.erreur ? 'erreur' : arrete ? 'arrete' : 'fini'
   for (const w of t.travaux) if (!w.fin && !(w.derriere && !arrete)) { w.fin = n; w.coupe = !!arrete }
-  if (arrete) F.derriere = []
+  if (arrete) { F.derriere = []; F.suivant = null }
   F.statut = ''; F.pense = 0; if (vueChoisie) vueChoisie = null
   mettreOccupe(false); clearTimeout(minuteurParole)
   if (!arrete) { SONS.reponse(); parlerLaSuite(true) }
@@ -127,7 +142,7 @@ function finir(t, arrete, echap) {
 }
 function enregistrer(t, remplace) {
   const l = etapes(t).map(x => ({ t: nomEtape(x), d: x.actions, g: x.gestes, s: Math.round((x.fin - x.debut) / 1000), p: x.p }))
-  return B.memoriser({ conv: F.id, remplace, films: filmsVus(t).slice(-12).map(f => ({ f: f.fichier, m: f.moments })), q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
+  return B.memoriser({ conv: F.id, modele: t.modele, remplace, films: filmsVus(t).slice(-12).map(f => ({ f: f.fichier, m: f.moments })), q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
 }
 function mettreOccupe(v) {
   occupe = v
@@ -155,8 +170,19 @@ const majEnvoyer = () => avec(active, () => {
   // un texte sélectionné accompagne la demande, il n'en est pas une
   const plein = saisie.value.trim() || fichiers.length
   const parle = VOIX.enCours()
-  const stop = occupe && !saisie.value.trim(); envoyerBtn.classList.toggle('arret', stop)
-  envoyerBtn.textContent = occupe ? (stop ? 'Arrêter' : 'Ajouter') : plein ? 'Envoyer' : parle ? 'Couper la voix' : 'Parler'
+  const relais = autreProfilAuTravail(F)
+  const info = $('#relais')
+  info.hidden = !relais && !F.suivant
+  info.querySelector('button').hidden = !F.suivant
+  const texte = F.suivant
+    ? (F.suivant.profil === profilModele ? 'À suivre' : 'En attente du compte choisi') + ' · ' + F.suivant.question
+    : relais ? 'L’autre compte termine sa réponse. La suite partira sur le compte actif.' : ''
+  if (info.title !== texte) {
+    info.querySelector('span').textContent = texte
+    info.title = texte
+  }
+  const stop = occupe && !saisie.value.trim() && !(relais && fichiers.length); envoyerBtn.classList.toggle('arret', stop)
+  envoyerBtn.textContent = relais && plein ? 'À suivre' : occupe ? (stop ? 'Arrêter' : 'Ajouter') : plein ? 'Envoyer' : parle ? 'Couper la voix' : 'Parler'
   const t = courant()
   saisie.placeholder = corps.dataset.vue === 'conversations' ? 'Cherche une conversation' : occupe ? 'Ajoute une précision' : t && question(t) ? 'Réponds à Claude' : t ? 'Demande autre chose' : 'Demande à Claude'
 })
@@ -168,27 +194,52 @@ function toutArreter() {
   dessiner(); majEnvoyer()
 }
 // ce qui tourne encore derrière, sans réponse en cours
-function arreterDerriere() { F.finsAttendues++; B.arreter(F.id); F.derriere = []; for (const t of tours) for (const w of t.travaux) if (!w.fin) { w.fin = Date.now(); w.derriere = false; w.coupe = true } redessinerTout() }
+function arreterDerriere() { F.suivant = null; F.finsAttendues++; B.arreter(F.id); F.derriere = []; for (const t of tours) for (const w of t.travaux) if (!w.fin) { w.fin = Date.now(); w.derriere = false; w.coupe = true } redessinerTout() }
 window.envoyerTexte = t => { saisie.value = t; envoyer() }
 function envoyer() {
   if (basculeCompte) { avis('Changement de compte en cours…'); return }
   const ecrit = saisie.value.trim()
   if (corps.dataset.vue === 'conversations') { const p = $('#liste-conv .conv'); if (p) p.click(); return }
+  if (F.suivant && (ecrit || fichiers.length)) { avis('Un message est déjà en attente dans ce fil.'); return }
+  if (autreProfilAuTravail(F) && (ecrit || fichiers.length)) {
+    F.suivant = { conv: F.id, profil: profilModele, modele: choixModele.value, question: ecrit || 'Regarde les fichiers joints.', contexte: blocContexte(), fichiers: [...fichiers] }
+    saisie.value = ''; viderPieces(); fenetreActive = null
+    montrerVue(null); majEnvoyer(); return
+  }
   // Claude travaille et tu as écrit quelque chose : ça s'ajoute à son travail, rien n'est coupé
   if (occupe && ecrit) {
     courant().ajouts.push(ecrit); SONS.envoyer(); noterDemande(ecrit); saisie.value = ''
-    B.demander({ conv: F.id, question: ecrit, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+    B.demander({ conv: F.id, profil: profilModele, question: ecrit, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
     dessiner(); return
   }
   if (occupe) return toutArreter()
   const t = ecrit || (fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : '')
   if (!t) { if (VOIX.enCours()) return toutArreter(); window.dispatchEvent(new Event('parler')); return }
   VOIX.stop(); montrerVue(null)
-  nouveauTour(t); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
+  const envoi = { conv: F.id, profil: profilModele, modele: choixModele.value, question: t, contexte: blocContexte(), fichiers: [...fichiers] }
+  F.profilTravail = profilModele
+  nouveauTour(t, { profil: profilModele, envoi }); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
   saisie.value = ''
-  B.demander({ conv: F.id, modele: choixModele.value, question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+  B.demander(envoi); viderPieces(); fenetreActive = null
   redessinerTout(); majEnvoyer()
 }
+function autreProfilAuTravail(w) {
+  return (w.occupe || w.derriere.length > 0) && w.profilTravail && w.profilTravail !== profilModele
+}
+async function envoyerSuite(w) {
+  const d = w.suivant
+  if (!d) return
+  try { await w.garde } catch { avis('Impossible de sauvegarder le fil. Le message reste en attente.'); return }
+  if (!fenetres.includes(w) || w.suivant !== d || w.occupe || w.derriere.length || basculeCompte || profilModele !== d.profil) return
+  w.suivant = null
+  avec(w, () => {
+    w.profilTravail = d.profil
+    nouveauTour(d.question, { profil: d.profil, envoi: d }); mettreOccupe(true); noterDemande(d.question)
+    B.demander(d)
+  })
+  redessinerTout(); majEnvoyer()
+}
+$('#relais button').onclick = () => { active.suivant = null; majEnvoyer(); saisie.focus() }
 $('#barre').addEventListener('submit', e => { e.preventDefault(); envoyer() })
 $('#micro').onclick = () => window.dispatchEvent(new Event('parler'))
 
@@ -251,7 +302,7 @@ function jourDe(t) {
 const heure = t => { const d = new Date(t), j = jourDe(t), h = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); return j === 'Aujourd’hui' || j === 'Hier' ? h : j === 'Cette semaine' ? d.toLocaleDateString('fr-FR', { weekday: 'long' }) : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }) }
 function listeConversations() {
   const f = saisie.value.trim().toLowerCase(), boite = $('#liste-conv'); boite.textContent = ''
-  const l = histo.conversations.filter(c => !f || (c.titre + ' ' + (c.texte || '') + ' ' + (c.fin || '')).toLowerCase().includes(f)).slice(0, 80)
+  const l = histo.conversations.filter(c => !f || (c.titre + ' ' + (c.texte || '') + ' ' + (c.fin || '')).toLowerCase().includes(f))
   $('#conv-aide').textContent = corps.classList.contains('voix') ? 'Dis « ouvre la 2 »' : l.length > 6 && !f ? 'Écris dans la barre pour chercher' : ''
   if (!l.length) { boite.append(el(`<p class="rien">${f ? 'Aucune conversation avec ces mots.' : 'Tes conversations apparaîtront ici dès ta première demande.'}</p>`)); return }
   let jour = ''
@@ -298,7 +349,7 @@ async function ouvrirConversation(cle, cote) {
       segs.push({ t: e.fin || (segs.length ? String(e.r).split(/\n\n/).slice(segs.length).join('\n\n') || e.r : e.r) || '', actions: [], debut: 0, fin: 0, p: -1 })
       const captures = (e.captures || []).map(x => ({ ...x, rang: ++ordre })), travaux = (e.travaux || []).map(g => reprendre(g, captures))
       for (const w of travaux) for (const x of w.images) { x.w = w; x.rang = ++ordre }
-      const t = nouveauTour(q, { ajouts, segs, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
+      const t = nouveauTour(q, { ajouts, segs, modele: e.modele, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
       for (const m of e.films || []) { const f = unFilm(t, m); terminer(f, m); f.moments = m.moments || []; t.films.push(f) }
     }
   })
@@ -423,6 +474,7 @@ choixModele.addEventListener('keydown', e => {
   if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') e.stopPropagation()
 })
 
+let historiqueCommun = false
 let comptes = [], basculeCompte = false, lectureComptes = 0, versionProfil = 0
 function etatComptes(t) {
   const etat = $('#etat-comptes')
@@ -431,6 +483,7 @@ function etatComptes(t) {
 function occuperComptes(v) {
   basculeCompte = v
   choixModele.disabled = v
+  $('#reunir').disabled = v
   $('#comptes').setAttribute('aria-busy', String(v))
   for (const b of document.querySelectorAll('#liste-comptes button, [data-action=ajouter-compte]')) b.disabled = v
 }
@@ -448,8 +501,8 @@ async function lireComptes() {
 }
 async function changerCompte(id) {
   if (basculeCompte) return
-  if (fenetres.some(w => w.occupe || w.derriere.length)) { etatComptes('Attends la fin du travail en cours pour changer de compte.'); return }
-  if (fichiers.length || selection || saisie.value.trim() || fenetres.some(w => w !== active && w.brouillon.trim())) {
+  if (!historiqueCommun && fenetres.some(w => w.occupe || w.derriere.length)) { etatComptes('Réunis tes conversations ou attends la fin du travail en cours.'); return }
+  if (!historiqueCommun && (fichiers.length || selection || saisie.value.trim() || fenetres.some(w => w !== active && w.brouillon.trim()))) {
     etatComptes('Garde ou efface ton brouillon et retire les pièces jointes avant de changer de compte.'); return
   }
   occuperComptes(true); saisie.readOnly = true; etatComptes('Vérification de la connexion…')
@@ -458,12 +511,33 @@ async function changerCompte(id) {
     const email = await B.compteChanger(id)
     avis('Compte utilisé dans Hey Claude · ' + email)
   } catch (e) { etatComptes(String(e)); avis(String(e)) }
-  finally { saisie.readOnly = false; occuperComptes(false) }
+  finally {
+    saisie.readOnly = false; occuperComptes(false)
+    for (const w of fenetres) if (w.suivant) envoyerSuite(w)
+  }
+}
+$('#reunir').onclick = async () => {
+  if (basculeCompte || historiqueCommun) return
+  occuperComptes(true)
+  try {
+    await Promise.all(fenetres.map(w => w.garde))
+    peindreComptes(await B.reunirConversations())
+    histo = await B.historique()
+    demandes = histo.demandes || []
+    const n = histo.conversations.length
+    etatComptes(n + (n === 1 ? ' conversation' : ' conversations') + ' dans ton historique commun.')
+  } catch (e) { etatComptes(String(e)) }
+  finally { occuperComptes(false) }
 }
 function peindreComptes(l) {
   comptes = Array.isArray(l) ? l : []
   const a = comptes.find(c => c.actif)
   chargerModele(a?.id || '')
+  historiqueCommun = !!a?.commun
+  $('#partage').hidden = historiqueCommun || comptes.length < 2
+  $('#aide-historique').textContent = historiqueCommun
+    ? 'Historique commun sur ce PC. Tu peux changer de compte pendant une réponse. Le compte précédent termine son travail, le nouveau reçoit les derniers échanges au prochain envoi.'
+    : 'Chaque profil a son historique. Changer de compte ici laisse VS Code et le terminal intacts.'
   $('#compte-actif').textContent = a?.email || 'Compte principal'
   for (const b of document.querySelectorAll('.raccourci-compte')) b.title = 'Changer de compte Claude' + (a ? ' · ' + a.email : '')
   const boite = $('#liste-comptes'); boite.replaceChildren()
@@ -498,6 +572,13 @@ B.sur('profil-change', async l => {
   ++lectureComptes; const generation = ++versionProfil
   peindreComptes(l); etatComptes(''); restants = restantsLong = ''
   document.querySelectorAll('.limite').forEach(b => { b.hidden = true; b.textContent = ''; b.dataset.long = '' })
+  if (historiqueCommun) {
+    montrerVue(null); majEnvoyer(); saisie.focus()
+    const h = await B.historique()
+    if (generation === versionProfil && h) { histo = h; demandes = h.demandes || []; accueil() }
+    if (!basculeCompte) for (const w of fenetres) if (w.suivant) envoyerSuite(w)
+    return
+  }
   VOIX.stop()
   for (const w of fenetres) avec(w, () => {
     clearTimeout(w.minuteurParole); clearTimeout(w.minuteurVue); w.nouveau = false; w.brouillon = ''; w.garde = undefined; w.finsAttendues = 0; viderFil()

@@ -4,6 +4,7 @@
 
 mod appel;
 mod comptes;
+mod partage;
 mod distant;
 mod fenetres;
 mod film;
@@ -682,6 +683,11 @@ async fn comptes_liste() -> Value {
     comptes::lister()
 }
 #[tauri::command]
+async fn reunir_conversations() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(comptes::reunir)
+        .await.map_err(|_| "Impossible de réunir les conversations.".to_string())?
+}
+#[tauri::command]
 async fn compte_changer(id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || comptes::changer(&id)).await.map_err(|_| "Impossible de changer de compte.".to_string())?
 }
@@ -761,7 +767,7 @@ fn main() {
             taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, activer, fermer, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
             voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
             montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer,
-            comptes_liste, compte_changer, compte_retirer, compte_ajouter, connexion_annuler
+            comptes_liste, reunir_conversations, compte_changer, compte_retirer, compte_ajouter, connexion_annuler
         ])
         // les films des essais, et le direct : http://film.localhost/…
         .register_asynchronous_uri_scheme_protocol("film", |_, q, rendre| {

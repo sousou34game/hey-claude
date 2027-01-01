@@ -18,7 +18,10 @@ Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres pr
 - Livrée avec deux plugins Claude Code :
   - **Économe** est désactivé par défaut. Les profils qui l’ont activé explicitement conservent leur choix. Vérifie son état avec `/eco`, active-le avec `/eco on` ou coupe-le avec `/eco off`. Ouvre une nouvelle conversation pour repartir sans le contexte déjà envoyé.
   - **Pilote** peut voir le bureau et utiliser la souris et le clavier. Dans la barre, six de ses sept outils se chargent à la demande. Appuie sur Échap pour interrompre une tâche. Utilise `/pilote off` pour arrêter Pilote et `/pilote on` pour le réactiver.
-- Le bouton **Compte** permet de changer de compte Claude dans la barre. Chaque profil a son propre historique. Le changement de profil dans la barre laisse la connexion de VS Code intacte.
+- Le bouton **Compte** change de profil dans la barre et laisse la connexion de VS Code intacte. Les historiques sont séparés au départ.
+- Avec **Compte → Réunir mes conversations**, tu regroupes les fils existants dans un historique commun à tous les profils de Hey Claude sur ce PC, y compris les futurs comptes. Les anciens fichiers restent en place. Les conversations sont aussi accessibles depuis le téléphone associé. Active ce partage uniquement pour des comptes dont tu veux réunir le contenu.
+- Tu peux alors changer de profil pendant une réponse sans perdre tes onglets, tes pièces jointes ou ton brouillon. Le premier compte termine son travail. Pour préparer le prochain message sur le nouveau compte, clique sur **À suivre**. Tu peux annuler cet envoi avant son départ.
+- Un changement de compte ne transfère aucun identifiant de connexion. Lors de la première demande dans le fil repris sur un autre compte, Hey Claude y joint un extrait des derniers échanges visibles, limité à huit échanges et environ 10 000 caractères. Ce contexte peut consommer des tokens. Les captures et les journaux d’outils ne sont pas joints automatiquement.
 
 ## Installation
 

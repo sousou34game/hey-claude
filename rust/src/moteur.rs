@@ -23,6 +23,7 @@ pub struct ConvEtat {
 
 pub struct Moteur {
     id: u64,
+    profil: String,
     pid: u32,
     stdin: ChildStdin,
     session: Option<String>,
@@ -68,6 +69,8 @@ struct Conv {
     id: u64,
     occupe: bool,
     session_id: Option<String>,
+    profil_session: Option<String>,
+    rappel_du_fil: bool,
     session_derniere: u64,
     session_conv: Option<String>,
     moteur: Option<Moteur>,
@@ -201,15 +204,25 @@ fn rendre(conv: u64, l: impl IntoIterator<Item = Value>) {
 }
 
 fn lire_histo() -> Value {
-    let mut histo = json!({ "conversations": [], "demandes": [] });
-    if let Ok(t) = std::fs::read_to_string(crate::comptes::historique()) {
-        if let Ok(Value::Object(h)) = serde_json::from_str::<Value>(&t) {
-            for (k, v) in h {
-                histo[k] = v;
-            }
-        }
+    crate::partage::charger().unwrap_or_else(|_| {
+        noter("Historique illisible. Fichiers préservés.");
+        json!({"conversations":[],"demandes":[],"lectureSeule":true})
+    })
+}
+
+pub fn historique_commun() -> bool {
+    ETAT.lock().unwrap().histo["commun"] == true
+}
+
+pub fn reunir_historiques() -> Result<(), String> {
+    let mut e = ETAT.lock().unwrap();
+    if e.histo["commun"] == true { return Ok(()); }
+    if e.histo["lectureSeule"] == true || crate::partage::chemin().exists() {
+        return Err("Historique indisponible. Les fichiers d’origine sont conservés.".into());
     }
-    histo
+    e.histo = crate::partage::reunir(&e.histo)
+        .map_err(|_| "Impossible de réunir les historiques. Les fichiers d’origine sont conservés.".to_string())?;
+    Ok(())
 }
 
 pub static ETAT: LazyLock<Mutex<Etat>> = LazyLock::new(|| {
@@ -258,11 +271,11 @@ fn pilote_desactive(o: &serde_json::Map<String, Value>) -> bool {
     choix.peek().is_some() && choix.all(|actif| !actif)
 }
 
-fn reglages_moteur() -> (String, bool) {
+fn reglages_moteur(profil: &str) -> (String, bool) {
     let mut arret = false;
     let pilote_local = pilote_embarque().is_some();
     let mut plugins = serde_json::Map::new();
-    if let Ok(t) = std::fs::read_to_string(crate::comptes::base().join("settings.json")) {
+    if let Ok(t) = std::fs::read_to_string(crate::comptes::dossier(profil).join("settings.json")) {
         if let Ok(st) = serde_json::from_str::<Value>(&t) {
             if let Some(o) = st["enabledPlugins"].as_object() {
                 arret = pilote_desactive(o);
@@ -370,21 +383,46 @@ fn envoyer_usage(e: &Etat) {
 pub fn simuler_travail(occupe: bool) {
     ETAT.lock().unwrap().convs[0].occupe = occupe;
 }
-/// Bascule uniquement au repos, sous le même verrou que l'envoi d'une demande.
+#[cfg(test)]
+pub fn simuler_session(profil: &str, session: &str) {
+    let mut e = ETAT.lock().unwrap();
+    let c = e.c(1);
+    c.profil_session = Some(profil.to_owned());
+    c.session_id = Some(session.to_owned());
+    c.session_derniere = maintenant_ms();
+}
+
+fn travaille(c: &Conv) -> bool {
+    c.occupe || c.moteur.as_ref().is_some_and(|m| m.en_cours || !m.taches.is_empty())
+}
+
+pub fn profil_occupe(id: &str) -> bool {
+    ETAT.lock().unwrap().convs.iter().any(|c| travaille(c) && c.moteur.as_ref().is_some_and(|m| m.profil == id))
+}
+
+// Les moteurs en cours restent liés au profil qui les a lancés. Les nouveaux
+// envois utiliseront le compte choisi, sans changer les variables des autres.
 pub fn changer_profil(choisir: impl FnOnce() -> Result<(),String>) -> Result<(),String> {
     let mut e = ETAT.lock().unwrap();
-    if e.convs.iter().any(|c| c.occupe || c.moteur.as_ref().is_some_and(|m| m.en_cours || !m.taches.is_empty())) {
-        return Err("Attends la fin du travail en cours avant de changer de compte.".into());
+    let commun = e.histo["commun"] == true;
+    if !commun && e.convs.iter().any(travaille) {
+        return Err("Réunis tes conversations ou attends la fin du travail en cours.".into());
     }
-    // Finir la sauvegarde de l'ancien profil avant de modifier le chemin.
     ecrire_histo(&e.histo).map_err(|_| "Historique non sauvegardé. Le compte reste inchangé.".to_string())?;
     choisir()?;
     for c in &mut e.convs {
+        if commun && travaille(c) { continue; }
         tuer_moteur(c);
-        *c = Conv { id:c.id, ..Default::default() };
+        if !commun {
+            *c = Conv { id:c.id, ..Default::default() };
+        } else if c.session_conv.is_some() {
+            c.session_derniere = maintenant_ms();
+        }
     }
-    e.conv_etat.clear();
-    e.histo = lire_histo();
+    if !commun {
+        e.conv_etat.clear();
+        e.histo = lire_histo();
+    }
     e.usage = json!({ "cinq": null, "semaine": null, "maj": 0 });
     Ok(())
 }
@@ -426,7 +464,16 @@ pub fn lire_usage_compte() {
 }
 
 // ───────── processus Claude Code ─────────
+fn session_locale(c: &Conv, profil: &str) -> Option<String> {
+    c.session_id.clone().filter(|_| c.profil_session.as_deref() == Some(profil))
+}
+
 fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
+    lancer_pour_profil(e, c, reprise, crate::comptes::actif())
+}
+fn lancer_pour_profil(e: &mut Etat, c: u64, reprise: Option<String>, profil: String) -> bool {
+    // Une session --resume appartient à un seul dossier Claude Code.
+    let reprise = reprise.filter(|_| e.c(c).profil_session.as_deref() == Some(profil.as_str()));
     if e.quitter || !crate::installation::CONNECTE.load(Ordering::SeqCst) {
         return false;
     }
@@ -439,7 +486,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
     .map(|s| s.to_string())
     .collect();
     args.push("--settings".into());
-    let (reglages, arret_pilote) = reglages_moteur();
+    let (reglages, arret_pilote) = reglages_moteur(&profil);
     args.push(reglages);
     args.push("--model".into());
     args.push("sonnet".into());
@@ -451,7 +498,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
         args.push(r.clone());
     }
     let mut cmd = commande(&claude);
-    crate::comptes::appliquer(&mut cmd);
+    crate::comptes::appliquer_profil(&mut cmd, &profil);
     // lancée depuis une session Claude Code (VS Code…), la barre hériterait de son identité : outils en trop, 10 000 tokens de plus
     for (k, _) in std::env::vars_os() {
         let n = k.to_string_lossy().to_uppercase();
@@ -465,7 +512,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
         cmd.env("ECONOME_EMBARQUE", "1")
             .env("HEY_MODELE_BARRE", "1")
             .env_remove("ECONOME_TEST")
-            .env("ECONOME_BASE", crate::comptes::base().join("econome"));
+            .env("ECONOME_BASE", crate::comptes::dossier(&profil).join("econome"));
         noter(concat!("Économe intégré ", env!("CARGO_PKG_VERSION")));
     } else {
         noter("Économe intégré indisponible, démarrage sans enrichissement");
@@ -496,6 +543,7 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
     e.c(c).activite = maintenant_ms();
     e.c(c).moteur = Some(Moteur {
         id,
+        profil,
         pid: enfant.id(),
         stdin,
         session: reprise.clone(),
@@ -706,7 +754,7 @@ fn relancer(e: &mut Etat, conv: u64, cause: &str) {
     let s = if cause == "session perdue" { None } else if jamais_pris && m.tours == 0 { m.reprise.clone() } else { c.session_id.clone() };
     c.session_id = s.clone();
     crate::mini::finir(conv, "");
-    let lance = lancer_moteur(e, conv, s);
+    let lance = lancer_pour_profil(e, conv, s, m.profil.clone());
     let c = e.c(conv);
     if trop || !lance {
         dire(conv, json!({ "k": "erreur", "t": "Claude ne répond plus, même relancé deux fois. Ta conversation est gardée : redemande-lui dans un moment." }));
@@ -739,11 +787,13 @@ fn relancer(e: &mut Etat, conv: u64, cause: &str) {
 fn ligne_moteur(id: u64, j: Value) {
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
-    if j["type"] == "rate_limit_event" && e.conv_du_moteur(id).is_some() {
-        maj_usage(e, &j["rate_limit_info"]);
+    let Some(conv) = e.conv_du_moteur(id) else { return };
+    if j["type"] == "rate_limit_event" {
+        if e.c(conv).moteur.as_ref().is_some_and(|m| m.profil == crate::comptes::actif()) {
+            maj_usage(e, &j["rate_limit_info"]);
+        }
         return;
     }
-    let Some(conv) = e.conv_du_moteur(id) else { return };
     let i = e.convs.iter().position(|c| c.id == conv).unwrap();
     let c = &mut e.convs[i];
     let m = c.moteur.as_mut().unwrap();
@@ -914,7 +964,9 @@ fn prechauffer(e: &mut Etat, conv: u64) {
         return;
     }
     let c = e.c(conv);
-    if !c.moteur.as_ref().is_some_and(|m| m.session == c.session_id && !m.mort) {
+    let profil = crate::comptes::actif();
+    let locale = session_locale(c, &profil);
+    if !c.moteur.as_ref().is_some_and(|m| m.profil == profil && m.session == locale && !m.mort) {
         tuer_moteur(c);
         let s = c.session_id.clone();
         lancer_moteur(e, conv, s);
@@ -928,8 +980,8 @@ pub fn demarrer_moteur() {
     {
         let mut e = ETAT.lock().unwrap();
         let a = e.active;
-        if e.c(a).moteur.is_none() {
-            lancer_moteur(&mut e, a, None);
+        if e.c(a).moteur.is_none() && !e.c(a).occupe {
+            prechauffer(&mut e, a);
         }
     }
     // Claude Code (~300 Mo) est mis en veille quand il ne sert pas ; il se réveille à l'ouverture de la barre, ou
@@ -946,7 +998,7 @@ pub fn demarrer_moteur() {
             for c in e.convs.iter_mut() {
                 // une commande tourne encore derrière : l'endormir la tuerait
                 let limite = if c.moteur.as_ref().is_some_and(|m| m.taches.is_empty()) { VEILLE_APRES_MS } else { 3 * 3600 * 1000 };
-                if c.moteur.is_some() && !c.occupe && !(visible && c.id == active) && t.saturating_sub(c.activite) > limite {
+                if c.moteur.is_some() && !travaille(c) && !(visible && c.id == active) && t.saturating_sub(c.activite) > limite {
                     tuer_moteur(c);
                     noter(format!("moteur en veille (inactif, fenêtre {})", c.id));
                 }
@@ -966,6 +1018,8 @@ fn oublier_si_vieille(e: &mut Etat, conv: u64) -> bool {
     }
     let avant = c.session_id.take();
     c.session_conv = None;
+    c.profil_session = None;
+    c.rappel_du_fil = false;
     let modele = avant.and_then(|s| e.conv_etat.get(&s).and_then(|x| x.modele.clone()));
     e.c(conv).modele_avant = modele;
     true
@@ -1044,6 +1098,12 @@ pub fn demander(entree: Value) {
     let mut g = ETAT.lock().unwrap();
     let e = &mut *g;
     let c = e.c(conv);
+    let profil = crate::comptes::actif();
+    if d["profil"].as_str().is_some_and(|id| !id.is_empty() && id != profil)
+        || (travaille(c) && c.moteur.as_ref().is_some_and(|m| m.profil != profil)) {
+        dire(conv, json!({"k":"compte-occupe","t":"Le compte a changé ou termine son travail. Message non envoyé.","q":question}));
+        return;
+    }
     c.activite = maintenant_ms();
     c.echecs_rapides = 0;
     c.relances = 0;
@@ -1066,6 +1126,14 @@ pub fn demander(entree: Value) {
     oublier_si_vieille(e, conv);
     e.c(conv).session_derniere = maintenant;
     prechauffer(e, conv);
+    let c = e.c(conv);
+    if c.session_conv.is_some() && c.profil_session.as_deref() != Some(&profil) {
+        c.rappel_du_fil = true;
+    }
+    let rappel = if !locale && c.rappel_du_fil {
+        let cle = c.session_conv.clone().unwrap_or_default();
+        crate::partage::rappel(&e.histo, &cle)
+    } else { None };
     let i = e.convs.iter().position(|c| c.id == conv).unwrap();
     let c = &mut e.convs[i];
     let Some(m) = c.moteur.as_mut() else {
@@ -1079,6 +1147,8 @@ pub fn demander(entree: Value) {
         );
         m.conv.modele = memoire;
         regler_modele(m, choisi);
+        if let Some(rappel) = rappel { texte.insert_str(0, &rappel); }
+        c.rappel_du_fil = false;
     }
     let modele = m.modele.clone();
     if let Some(s) = m.session.clone() {
@@ -1098,7 +1168,7 @@ pub fn demander(entree: Value) {
     c.fin_recue = false;
     c.balises = Balises::default();
     c.ecrit.clear();
-    let nouvelle = c.session_id.is_none();
+    let nouvelle = c.session_id.is_none() && c.session_conv.is_none();
     let mobile = d["mobile"].as_bool().unwrap_or(false);
     // le téléphone n'affiche qu'une conversation : il passe à celle-ci, sauf si la sienne est encore au travail
     let tel = TEL.load(Ordering::SeqCst);
@@ -1150,8 +1220,10 @@ fn fin_tour(e: &mut Conv, code: i32) {
 }
 
 fn traiter(e: &mut Etat, conv: u64, j: &Value) {
-    if let Some(s) = j["session_id"].as_str() {
-        e.c(conv).session_id = Some(s.to_string());
+    if let Some(s) = j["session_id"].as_str().filter(|s| !s.is_empty()) {
+        let c = e.c(conv);
+        c.session_id = Some(s.to_string());
+        c.profil_session = c.moteur.as_ref().map(|m| m.profil.clone());
     }
     let sous = !j["parent_tool_use_id"].is_null();
     let t = j["type"].as_str().unwrap_or("");
@@ -1447,11 +1519,14 @@ pub fn nouvelle(conv: Option<u64>) {
     let c = e.c(conv);
     c.session_id = None;
     c.session_conv = None;
+    c.profil_session = None;
+    c.rappel_du_fil = false;
     prechauffer(&mut e, conv);
 }
 pub fn quitter() {
     let mut e = ETAT.lock().unwrap();
     e.quitter = true;
+    let _ = ecrire_histo(&e.histo);
     e.convs.iter_mut().for_each(tuer_moteur);
 }
 
@@ -1471,10 +1546,11 @@ pub fn veille_conversation() {
 // ───────── historique : conversations + demandes ─────────
 static MINUTEUR_HISTO: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
 fn ecrire_histo(h: &Value) -> std::io::Result<()> {
-    let p = crate::comptes::historique();
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp,h.to_string())?;
-    std::fs::rename(tmp,p)
+    if h["lectureSeule"] == true {
+        return Err(std::io::Error::other("Historique protégé"));
+    }
+    let p = if h["commun"] == true { crate::partage::chemin() } else { crate::comptes::historique() };
+    crate::partage::ecrire(&p, h)
 }
 fn sauver_histo() {
     let n = {
@@ -1498,6 +1574,9 @@ pub fn memoriser(x: Value) {
     let conv = x["conv"].as_u64().unwrap_or(e.active);
     let Some(sid) = e.c(conv).session_id.clone() else { return };
     let cle = e.c(conv).session_conv.get_or_insert(sid.clone()).clone();
+    let profil = e.c(conv).profil_session.clone().unwrap_or_else(crate::comptes::actif);
+    let rappel = e.c(conv).rappel_du_fil;
+    let commun = e.histo["commun"] == true;
     let convs = e.histo["conversations"].as_array_mut().unwrap();
     let pos = convs.iter().position(|x| x["cle"].as_str() == Some(&cle));
     let mut c = match pos {
@@ -1510,6 +1589,10 @@ pub fn memoriser(x: Value) {
         let _ = std::fs::write(travaux_dossier().join(format!("{}.json", quand)), json!(l).to_string());
     }
     c["reprise"] = json!(sid);
+    if commun {
+        c["profil"] = json!(profil);
+        c["rappel"] = json!(rappel);
+    }
     c["maj"] = json!(maintenant_ms());
     let fichiers: Vec<Value> = x["fichiers"]
         .as_array()
@@ -1535,7 +1618,7 @@ pub fn memoriser(x: Value) {
             n[k] = json!(l.iter().take(60).collect::<Vec<_>>());
         }
     }
-    for k in ["fin", "attend", "duree"] {
+    for k in ["fin", "attend", "duree", "modele"] {
         if !x[k].is_null() {
             n[k] = x[k].clone();
         }
@@ -1550,16 +1633,17 @@ pub fn memoriser(x: Value) {
         ech.drain(0..n);
     }
     convs.insert(0, c);
-    convs.truncate(150);
+    if !commun { convs.truncate(150); }
     drop(g);
     sauver_histo();
 }
 pub fn demande(q: String) {
     let mut e = ETAT.lock().unwrap();
+    let commun = e.histo["commun"] == true;
     let d = e.histo["demandes"].as_array_mut().unwrap();
     d.retain(|x| x.as_str() != Some(&q));
     d.insert(0, json!(q));
-    d.truncate(200);
+    if !commun { d.truncate(200); }
     drop(e);
     sauver_histo();
 }
@@ -1604,6 +1688,8 @@ pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize)
     arreter(e, conv);
     let f = e.c(conv);
     f.session_conv = Some(cle.to_string());
+    f.profil_session = Some(c["profil"].as_str().map(String::from).unwrap_or_else(crate::comptes::actif));
+    f.rappel_du_fil = c["rappel"] == true;
     f.session_id = Some(c["reprise"].as_str().or(c["cle"].as_str()).unwrap_or(cle).to_string());
     f.session_derniere = maintenant_ms();
     prechauffer(e, conv);
@@ -1617,7 +1703,7 @@ pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize)
             let caps: Vec<String> = x["captures"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| PathBuf::from(f).exists()).collect();
             let debut = caps.len().saturating_sub(max_captures);
             let vignettes: Vec<Value> = caps[debut..].iter().filter_map(|f| image::open(f).ok().map(|img| json!({ "src": vignette(&img), "fichier": f }))).collect();
-            let mut m = json!({ "q": x["q"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
+            let mut m = json!({ "q": x["q"], "modele": x["modele"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
             m["films"] = x["films"].as_array().into_iter().flatten().filter_map(|f| {
                 let mut v = crate::film::relire(f["f"].as_str()?)?;
                 v["moments"] = f["m"].clone();
@@ -1660,6 +1746,13 @@ mod tests_modele {
     use super::{choisir_modele, modele_pour_demande};
 
     #[test]
+    fn reprise_native_reservee_au_bon_profil() {
+        let c = super::Conv { session_id: Some("session-a".into()), profil_session: Some("a".into()), ..Default::default() };
+        assert_eq!(super::session_locale(&c, "a").as_deref(), Some("session-a"));
+        assert!(super::session_locale(&c, "b").is_none());
+    }
+
+    #[test]
     fn choix_manuel_prioritaire() {
         for nom in ["haiku", "sonnet", "opus"] {
             let (choisi, memoire) = modele_pour_demande(Some(nom), "continue le code Rust", Some("opus"), true);
@@ -1698,7 +1791,7 @@ mod tests_econome {
     use serde_json::json;
     #[test]
     fn un_seul_econome_par_moteur() {
-        let config: serde_json::Value = serde_json::from_str(&super::reglages_moteur().0).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&super::reglages_moteur(crate::comptes::PRINCIPAL).0).unwrap();
         let plugins = config["enabledPlugins"].as_object().unwrap();
         assert_eq!(plugins["econome@mes-plugins"], false);
         assert_eq!(plugins["econome@claude-barre"], false);

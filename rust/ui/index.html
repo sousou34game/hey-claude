@@ -58,7 +58,11 @@
 
   <section id="comptes" class="bulle vue" aria-labelledby="titre-comptes" hidden>
     <header><h2 id="titre-comptes" tabindex="-1">Changer de compte</h2><button type="button" class="lien" data-action="fermer-vue">Fermer</button></header>
-    <p class="aide-compte">Chaque compte a son historique. Ce choix ne change rien dans VS Code ou le terminal.</p>
+    <p class="aide-compte" id="aide-historique">Chaque profil a son historique. Changer de compte ici laisse VS Code et le terminal intacts.</p>
+    <div id="partage" hidden>
+      <p>Un même historique pour tous tes comptes sur ce PC, y compris les prochains, et le téléphone associé. Quand tu reprends un fil avec un autre compte, il reçoit les derniers échanges en texte au premier envoi. Les fichiers d’origine sont conservés.</p>
+      <button type="button" class="contour" id="reunir">Réunir mes conversations</button>
+    </div>
     <div id="liste-comptes" aria-label="Comptes Claude"></div>
     <p id="etat-comptes" role="status" hidden></p>
     <button type="button" class="contour" data-action="ajouter-compte"><span aria-hidden="true">＋</span> Ajouter un compte</button>
@@ -96,6 +100,7 @@
   <div id="bas">
     <div id="socle" class="ui">
       <form id="barre" autocomplete="off">
+        <div id="relais" hidden><span role="status"></span><button type="button" class="lien" hidden>Annuler l’envoi</button></div>
         <div id="pieces"></div>
         <i class="place" id="place-barre"></i>
         <input id="saisie" class="mots" placeholder="Demande à Claude" spellcheck="false" aria-label="Ta demande">

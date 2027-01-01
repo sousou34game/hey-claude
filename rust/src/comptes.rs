@@ -31,7 +31,7 @@ fn etiquette(id: &str) -> PathBuf {
         racine().join(id).join("hey-compte.json")
     }
 }
-fn dossier(id: &str) -> PathBuf {
+pub fn dossier(id: &str) -> PathBuf {
     if id == PRINCIPAL {
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
@@ -50,11 +50,13 @@ pub fn base() -> PathBuf {
     dossier(&actif())
 }
 pub fn historique() -> PathBuf {
-    let id = actif();
+    historique_de(&actif())
+}
+pub fn historique_de(id: &str) -> PathBuf {
     if id == PRINCIPAL {
         DONNEES.join("historique.json")
     } else {
-        dossier(&id).join("hey-historique.json")
+        dossier(id).join("hey-historique.json")
     }
 }
 fn isoler(cmd: &mut Command, chemin: &Path) {
@@ -70,9 +72,11 @@ fn isoler(cmd: &mut Command, chemin: &Path) {
     }
 }
 pub fn appliquer(cmd: &mut Command) {
-    let id = actif();
+    appliquer_profil(cmd, &actif());
+}
+pub fn appliquer_profil(cmd: &mut Command, id: &str) {
     if id != PRINCIPAL {
-        isoler(cmd, &dossier(&id));
+        isoler(cmd, &dossier(id));
     }
 }
 pub fn preparer_ajout(cmd: &mut Command) -> Result<String, String> {
@@ -160,7 +164,7 @@ fn meme(a: &Value, b: &Value) -> bool {
         && email.eq_ignore_ascii_case(b["email"].as_str().unwrap_or(""))
         && a["org"] == b["org"]
 }
-fn ids() -> Vec<String> {
+pub fn ids() -> Vec<String> {
     let mut l = vec![PRINCIPAL.to_owned()];
     let mut suivants: Vec<_> = std::fs::read_dir(racine())
         .into_iter()
@@ -174,13 +178,19 @@ fn ids() -> Vec<String> {
     l.extend(suivants);
     l
 }
+pub fn reunir() -> Result<Value, String> {
+    let _v = CHANGEMENT.lock().unwrap();
+    crate::moteur::reunir_historiques()?;
+    Ok(lister())
+}
 pub fn lister() -> Value {
+    let commun = crate::moteur::historique_commun();
     let courant = actif();
     let l: Vec<_> = ids()
         .iter()
         .map(|id| {
             let v = lire(id).unwrap_or_default();
-            json!({"id":id, "actif":id==&courant, "principal":id==PRINCIPAL,
+            json!({"id":id, "commun":commun, "actif":id==&courant, "principal":id==PRINCIPAL,
                "email":adresse(id,&v), "offre":v["offre"].as_str().unwrap_or(""),
                "organisation":v["organisation"].as_str().unwrap_or("")})
         })
@@ -261,6 +271,12 @@ pub fn retirer(id: &str) -> Result<Value, String> {
     if !valide(id) || id == actif() || !ids().iter().any(|s| s == id) {
         return Err("Choisis un autre compte avant de le déconnecter.".into());
     }
+    if crate::moteur::profil_occupe(id) {
+        return Err(
+            "Ce compte termine encore une réponse ou une tâche. Attends avant de le déconnecter."
+                .into(),
+        );
+    }
     let mut cmd = commande(crate::installation::claude().ok_or("Claude Code indisponible.")?);
     isoler(&mut cmd, &dossier(id));
     cmd.args(["auth", "logout"]);
@@ -338,6 +354,44 @@ mod tests {
         fin_ajout(&temporaire);
         assert!(!dossier(&temporaire).exists());
         assert!(historique().is_file());
+        let a = std::fs::read(&initial).unwrap();
+        let b = std::fs::read(historique()).unwrap();
+        let liste = reunir().unwrap();
+        assert_eq!(liste[0]["commun"], true);
+        assert_eq!(crate::moteur::historique()["demandes"], json!(["B", "A"]));
+        crate::moteur::simuler_session(&p, "session-b");
+        crate::moteur::simuler_travail(true);
+        choisir_local(PRINCIPAL).unwrap();
+        assert_eq!(actif(), PRINCIPAL);
+        assert!(crate::moteur::etat_libre().0);
+        crate::moteur::simuler_travail(false);
+        assert_eq!(
+            crate::partage::charger().unwrap()["demandes"],
+            json!(["B", "A"])
+        );
+        // La réponse arrive après la bascule. On garde le bon auteur, puis
+        // le nouveau compte continue avec sa propre session dans le même fil.
+        crate::moteur::memoriser(json!({"q":"objectif","r":"résultat B"}));
+        let h = etat.lock().unwrap().histo.clone();
+        let fil = &h["conversations"][0];
+        assert_eq!(fil["profil"], p);
+        assert!(crate::partage::rappel(&h, "session-b")
+            .unwrap()
+            .contains("résultat B"));
+        crate::moteur::simuler_session(PRINCIPAL, "session-a");
+        crate::moteur::memoriser(json!({"q":"continue","r":"résultat A"}));
+        choisir_local(&p).unwrap();
+        let h = crate::partage::charger().unwrap();
+        let l = h["conversations"].as_array().unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0]["cle"], "session-b");
+        assert_eq!(l[0]["reprise"], "session-a");
+        assert_eq!(l[0]["profil"], PRINCIPAL);
+        assert_eq!(l[0]["echanges"].as_array().unwrap().len(), 2);
+        let repris = crate::moteur::reprendre_conversation(Some(1), "session-b", 0);
+        assert_eq!(repris["echanges"][1]["r"], "résultat A");
+        assert_eq!(std::fs::read(initial).unwrap(), a);
+        assert_eq!(std::fs::read(historique_de(&p)).unwrap(), b);
     }
     #[test]
     fn only_generated_ids() {
