@@ -79,7 +79,9 @@ export async function messageArrive($: $, texte: string, images: boolean): Promi
     void popup($, { genre: 'carnet', titre: 'Mode design', texte: 'lectures ciblées et vérification du rendu' })
   } else if (!E.design && dejaDesign) { E.methodeDonnee = false; void noter($, 'DESIGN éteint') }
   const d = E.decision = decider(texte, E.decision, { images, design: E.design > 0, enCours: E.tourEnCours })
-  await sansCasser($, 'modèle', async () => {
+  // Hey Claude a déjà appliqué le choix de la barre, y compris en mode Auto.
+  if (E.modeleBarre) E.modele = undefined
+  else await sansCasser($, 'modèle', async () => {
     const froid = !E.finTour || Date.now() - E.finTour > RESERVE
     E.modele = modelePour(d, { grand: modeleDeTravail(await $.session.model()), froid, ctx: (await $.session.usage()).context.tokens ?? 0, avant: E.modele, enCours: E.tourEnCours })
   })
@@ -97,7 +99,10 @@ export async function messageArrive($: $, texte: string, images: boolean): Promi
     : testsExternes ? [] : ['Vérifie la modification et les cas limites.']
   // Un choix de modèle préfixant une tâche ne demande pas une seconde réponse.
   const reglageSeul = ecrit.length<=90 && /^(?:(?:ok|stp|passe|mets?|mettre|moi|toi|change|utilise|travaille|sur|en|de|du|mode|mod[eè]le|effort|puissance|avec|claude|opus|sonnet|haiku|xhigh|high|low|medium|max|ultra|[aà] fond|et|pour|la suite|maintenant|5[.,][56])[\s!.,-]*)+$/i.test(ecrit)
-  const reglage = !E.embarque || reglageSeul ? annonceReglage(reglageDemande,E.modele) : ''
+  const reglage = !E.embarque ? annonceReglage(reglageDemande, E.modele)
+    : !reglageSeul ? ''
+    : E.modeleBarre && reglageDemande.modele ? 'Le modèle se choisit dans la barre de Hey Claude. Indique le sélecteur à côté du bouton d’envoi.'
+    : annonceReglage(reglageDemande, E.modele)
   if (E.embarque && !design && !suivi && !cibleUnique && /\b(?:corrige\w*|modifie\w*|optimise\w*|impl[ée]mente\w*|programme\w*|edit|fix|code (?:une?|moi|la|le|des?))\b/i.test(sansInterdictionEcriture(ecrit))) {
     ajouts.push('Préserve les cas limites. Évite les parcours quadratiques. Modifications ciblées, sans digression.' +
       (/\b(?:une|deux|[1-3]) phrases?\b|\b(?:json|seulement|uniquement)\b/i.test(ecrit) ? ' Respecte la longueur demandée.' : ''))

@@ -263,8 +263,9 @@ ul.gestes { margin-top: 4px }
 .fichier b { font-weight: 620; flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .fichier small { font-size: 13px; color: var(--doux); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 }
 .fichier i { font-style: normal; font-size: 13px; color: var(--doux); flex: none }
-.fin { display: flex; gap: 20px; align-items: baseline; margin-top: 12px; margin-bottom: -8px }
+.fin { display: flex; flex-wrap: wrap; gap: 3px 20px; align-items: baseline; margin-top: 12px; margin-bottom: -8px }
 .fin .lien { font-size: 13.5px }
+.fin .modele { color: var(--doux); font-size: 13px }
 .fin .temps { font-size: 13.5px; color: var(--doux); margin-left: -12px; font-variant-numeric: tabular-nums }
 .detail { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--trait) }
 .pensee { font-size: 13.5px; line-height: 1.55; color: var(--doux); white-space: pre-wrap; max-height: 190px; overflow-y: auto; margin-top: 12px; scrollbar-width: thin }
@@ -273,7 +274,7 @@ ul.gestes { margin-top: 4px }
 .rate-bloc span { display: block; color: var(--doux); font-size: 14.5px; margin: 2px 0 12px }
 
 /* ───── le socle : saisie, écoute, liens ───── */
-#bas { position: relative }
+#bas { position: relative; container: socle / inline-size }
 #socle { background: var(--papier); border-radius: 32px; box-shadow: var(--ombre); width: 64px; overflow: hidden; opacity: 0; transform: scale(.6); transform-origin: 32px 32px; transition: width .5s var(--sortie), opacity .16s, transform .38s var(--sortie) }
 .ouvert #socle { width: 100%; opacity: 1; transform: none; transition: width .52s .12s var(--sortie), opacity .12s, transform .3s var(--sortie) }
 #barre { display: flex; align-items: center; min-height: 64px; padding: 0 11px 0 12px; flex-wrap: wrap }
@@ -282,10 +283,28 @@ ul.gestes { margin-top: 4px }
 .occupe #place-barre { width: 0; margin-right: 10px }
 #saisie { flex: 1; min-width: 0; height: 62px; border: 0; background: none; outline: 0; font-size: 24px; padding-bottom: 3px; -webkit-user-select: text; user-select: text; text-overflow: ellipsis }
 #saisie::placeholder { color: #717787; opacity: 1 }
+.choix-modele { display: flex; position: relative; flex: none; margin-left: 8px; color: var(--doux) }
+#modele { appearance: none; cursor: pointer; border: 0; border-radius: 21px; height: 42px; padding: 0 32px 0 15px; font: 600 14px Inter, sans-serif; color: var(--encre); background: var(--puits); text-align: center }
+#modele:hover { background: #E9EBF1 }
+#modele:disabled { opacity: .6; cursor: wait }
+#modele option { color: var(--encre); background: var(--papier) }
+.choix-modele svg { position: absolute; pointer-events: none; right: 11px; top: 13px; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
 #envoyer { margin-left: 8px }
 #envoyer.arret::after { content: "Échap"; font-weight: 500; font-size: 12.5px; margin-left: 9px; opacity: .66 }
 #micro { display: none; margin-left: 8px }
 .occupe #micro { display: block }
+@container socle (max-width: 520px) {
+  #modele { padding: 0 22px 0 9px; font-size: 13px }
+  .choix-modele svg { right: 5px }
+  #envoyer, #micro { padding: 0 12px; margin-left: 5px }
+  #envoyer.arret::after { display: none }
+}
+@container socle (max-width: 370px) {
+  #barre { padding: 0 10px 10px; justify-content: flex-end }
+  #saisie { flex-basis: calc(100% - 60px); height: 54px }
+  .choix-modele { margin: 0 auto 0 0 }
+  #micro, #envoyer { font-size: 13px; padding: 0 9px }
+}
 #pieces { display: none; flex: 0 0 100%; gap: 8px; flex-wrap: wrap; padding: 12px 4px 0 }
 #pieces:has(*) { display: flex }
 .piece { display: flex; align-items: center; gap: 4px; background: var(--puits); border-radius: 12px; padding: 0 4px 0 13px; height: 34px; font-size: 13.5px; font-weight: 500; max-width: 280px }

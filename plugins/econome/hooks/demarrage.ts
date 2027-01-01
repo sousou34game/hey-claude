@@ -41,7 +41,9 @@ export async function preparer($: $, cwdDepart: string) {
   E.cwd = slash(cwdDepart)
   E.profil = slash((await $.env.get('CLAUDE_CONFIG_DIR')) || E.home + '/.claude')
   E.embarque = (await $.env.get('CLAUDE_BARRE')) === '1' && (await $.env.get('ECONOME_EMBARQUE')) === '1'
-  E.actif = ((await $.store.get('actif')) as boolean | undefined) ?? (E.test || E.embarque)
+  // L'intégration fournit /eco. Seul un choix explicite active les traitements.
+  const choix = await $.store.get('actif')
+  E.actif = choix === true || (choix === undefined && E.test)
   E.sonnette = ((await $.store.get('sonnette')) as boolean | undefined) ?? true
   E.fenetre = ((await $.store.get('fenetre')) as boolean | undefined) ?? true
   E.captures = ((await $.store.get('captures')) as boolean | undefined) ?? true
@@ -51,6 +53,7 @@ export async function preparer($: $, cwdDepart: string) {
   if (E.off) { E.actif = false; return } // claude annexe lancé par la loupe : rien à préparer
   // ECONOME_TEST=1 : délais raccourcis pour tester de bout en bout (pause « 1 h » = 20 s…), thermostat à part, remis à zéro
   if (!E.actif) return
+  E.modeleBarre = E.embarque && (await $.env.get('HEY_MODELE_BARRE')) === '1'
   E.syntheses = !E.embarque || (await $.store.get('syntheses')) === true
   if (E.test) reglagesDeTest()
   E.filtresNotes.clear()

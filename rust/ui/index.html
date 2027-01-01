@@ -99,6 +99,15 @@
         <div id="pieces"></div>
         <i class="place" id="place-barre"></i>
         <input id="saisie" class="mots" placeholder="Demande à Claude" spellcheck="false" aria-label="Ta demande">
+        <label class="choix-modele">
+          <select id="modele" aria-label="Modèle Claude pour la prochaine demande" title="Auto choisit Haiku, Sonnet ou Opus selon ta demande" disabled>
+            <option value="auto" selected>Auto</option>
+            <option value="haiku">Haiku</option>
+            <option value="sonnet">Sonnet</option>
+            <option value="opus">Opus</option>
+          </select>
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+        </label>
         <button type="button" class="contour" id="micro">Parler</button>
         <button type="submit" class="noir" id="envoyer">Parler</button>
       </form>

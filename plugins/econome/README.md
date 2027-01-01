@@ -1,6 +1,8 @@
-# Économe 2.5.1 pour Hey Claude
+# Économe 2.5.2 pour Hey Claude
 
-Le moteur de Hey Claude charge ce dossier uniquement dans son processus Claude Code. La commande /eco affiche les mesures, /eco off suspend le traitement et /eco on le réactive. Pour repartir sans le texte déjà présent, ouvrir une nouvelle conversation.
+Économe est désactivé par défaut, y compris dans Hey Claude. Un choix explicite reste enregistré par profil. La commande /eco affiche l’état, /eco on active le traitement et /eco off le suspend. Pour repartir sans le texte déjà présent, ouvrir une nouvelle conversation. Le choix du modèle dans Hey Claude reste celui de la barre, même quand Économe est activé.
+
+## Quand Économe est activé
 
 Quand un fichier JavaScript ou TypeScript est nommé, la sélection locale peut en extraire les définitions et leurs imports locaux sur deux niveaux avec Node.js et Babel. Elle ne lance aucun code du projet. Les extraits sont transmis à Claude comme données. Si les fichiers manquent ou si le projet est ambigu, les outils habituels restent disponibles.
 

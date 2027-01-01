@@ -186,7 +186,7 @@ function envoyer() {
   VOIX.stop(); montrerVue(null)
   nouveauTour(t); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
   saisie.value = ''
-  B.demander({ conv: F.id, question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+  B.demander({ conv: F.id, modele: choixModele.value, question: t, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
   redessinerTout(); majEnvoyer()
 }
 $('#barre').addEventListener('submit', e => { e.preventDefault(); envoyer() })
@@ -397,6 +397,32 @@ function listeVoix(liste, choisie) {
 }
 const lier = (id, v, f) => { const e = $(id); e.checked = v; e.onchange = () => f(e.checked) }
 // Les profils sont isolés dans Claude Code. Une bascule ne rejoue jamais une demande.
+// La barre est commune aux onglets, le choix reste propre à chaque profil local.
+const choixModele = $('#modele')
+let profilModele = null
+function chargerModele(id) {
+  if (id === profilModele) return
+  profilModele = id
+  choixModele.value = 'auto'
+  if (id) {
+    try {
+      const lu = localStorage.getItem('modele.' + id)
+      if ([...choixModele.options].some(o => o.value === lu)) choixModele.value = lu
+    } catch { /* La sélection reste utilisable sans stockage. */ }
+  }
+  choixModele.disabled = basculeCompte
+}
+choixModele.addEventListener('change', () => {
+  if (profilModele) {
+    try { localStorage.setItem('modele.' + profilModele, choixModele.value) }
+    catch { avis('Le choix du modèle vaut pour cette ouverture uniquement.') }
+  }
+  if (occupe) avis('Le nouveau choix s’appliquera après la réponse en cours.')
+})
+choixModele.addEventListener('keydown', e => {
+  if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+})
+
 let comptes = [], basculeCompte = false, lectureComptes = 0, versionProfil = 0
 function etatComptes(t) {
   const etat = $('#etat-comptes')
@@ -404,6 +430,7 @@ function etatComptes(t) {
 }
 function occuperComptes(v) {
   basculeCompte = v
+  choixModele.disabled = v
   $('#comptes').setAttribute('aria-busy', String(v))
   for (const b of document.querySelectorAll('#liste-comptes button, [data-action=ajouter-compte]')) b.disabled = v
 }
@@ -413,7 +440,11 @@ async function lireComptes() {
   try {
     const l = await B.comptes()
     if (n === lectureComptes) { peindreComptes(l); if (!basculeCompte) etatComptes('') }
-  } catch { if (n === lectureComptes) etatComptes('Comptes indisponibles. Ferme ce panneau et réessaie.') }
+  } catch {
+    if (n !== lectureComptes) return
+    if (profilModele === null) chargerModele('')
+    etatComptes('Comptes indisponibles. Ferme ce panneau et réessaie.')
+  }
 }
 async function changerCompte(id) {
   if (basculeCompte) return
@@ -432,6 +463,7 @@ async function changerCompte(id) {
 function peindreComptes(l) {
   comptes = Array.isArray(l) ? l : []
   const a = comptes.find(c => c.actif)
+  chargerModele(a?.id || '')
   $('#compte-actif').textContent = a?.email || 'Compte principal'
   for (const b of document.querySelectorAll('.raccourci-compte')) b.title = 'Changer de compte Claude' + (a ? ' · ' + a.email : '')
   const boite = $('#liste-comptes'); boite.replaceChildren()

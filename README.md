@@ -5,6 +5,7 @@ Claude Code au clavier **et à la voix**, sur Windows, en un raccourci.
 Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres projets GitHub portent le même nom, sans lien avec celui-ci).
 
 - **Ctrl + Espace** : une petite barre apparaît en bas de l'écran. Écris, ou clique sur « Parler ».
+- **Modèle Claude** — le menu de la barre propose Auto, Haiku, Sonnet et Opus. Par défaut, Auto choisit localement selon la demande et les pièces jointes. Par exemple, il privilégie Haiku pour une question courte, Sonnet pour une action et Opus pour du code. Un choix manuel reste enregistré sur ce PC pour le profil actif. Si tu changes de modèle pendant une réponse, le choix prend effet à la prochaine demande indépendante.
 - **Plein écran** : tout le reste devient flou, la conversation est à gauche, et à droite tu vois ce que Claude regarde, où il en est et les fichiers qu'il a créés.
 - **Tout ce qu'il fait, en direct** : les commandes qu'il lance et ce qu'elles répondent, le code qui s'écrit, les recherches. Chaque ligne se rouvre d'un clic, même après.
 - **Ses essais en vidéo** : quand Claude teste un jeu, un mod, un site ou une appli, tu regardes l'essai en direct, puis le film dans sa réponse, avec les touches, les clics et ce qu'il en disait. Les temps morts sont coupés. Rien ne quitte ton PC, et ça se coupe dans les réglages.
@@ -15,7 +16,7 @@ Adresse officielle : **https://github.com/sousou34game/hey-claude** (d'autres pr
 - Glisse un fichier dans la barre, ou colle une image (Ctrl + V) : il est joint à ta demande.
 - Depuis le téléphone : la web app mobile pilote Hey Claude à distance.
 - Livrée avec deux plugins Claude Code :
-  - **Économe** sélectionne localement les extraits utiles, réduit les longues sorties et mesure les interventions. La commande `/eco` affiche son état.
+  - **Économe** est désactivé par défaut. Les profils qui l’ont activé explicitement conservent leur choix. Vérifie son état avec `/eco`, active-le avec `/eco on` ou coupe-le avec `/eco off`. Ouvre une nouvelle conversation pour repartir sans le contexte déjà envoyé.
   - **Pilote** peut voir le bureau et utiliser la souris et le clavier. Dans la barre, six de ses sept outils se chargent à la demande. Appuie sur Échap pour interrompre une tâche. Utilise `/pilote off` pour arrêter Pilote et `/pilote on` pour le réactiver.
 - Le bouton **Compte** permet de changer de compte Claude dans la barre. Chaque profil a son propre historique. Le changement de profil dans la barre laisse la connexion de VS Code intacte.
 

@@ -73,7 +73,7 @@ export const register: Register = on => {
   })
 
   // ───────── Claude travaille ─────────
-  on('turn.start', async ($, e, next) => { if (e.agentId === undefined) E.tourEnCours = true; return next(e) })
+  on('turn.start', async ($, e, next) => { if (pret() && e.agentId === undefined) E.tourEnCours = true; return next(e) })
   // chaque étape : le modèle et l'effort choisis pour la demande ; seules les actions et les réponses alimentent la mémoire
   on('turn.step', async function* ($, e, next) {
     if (e.agentId !== undefined || !pret()) return yield* next(e)
@@ -162,6 +162,7 @@ export const register: Register = on => {
     }
   })
   on('turn.complete', async ($, e, next) => {
+    if (!pret()) return next(e)
     if (e.agentId === undefined) E.tourEnCours = false
     else if (e.reason !== 'answer') { agentFini(e.agentId); agentRendu($, e.agentId, 'arrete') } // arrêté sans rapport : ses erreurs reviennent à la conversation
     const r = await next(e)
@@ -180,8 +181,9 @@ export const register: Register = on => {
   })
   on('agent.report', async ($, e, next) => {
     const r = await next(e)
+    if (!pret()) return r
     agentRendu($, e.agentId, e.status === 'completed' ? 'fini' : e.status === 'failed' ? 'echec' : 'arrete')
-    if (!pret() || r.consumed !== undefined) return r
+    if (r.consumed !== undefined) return r
     noterFait(`rapport de l'agent ${e.subagentType} (${e.status}) : ${e.text.replace(/\s+/g, ' ').slice(0, 600)}`)
     const erreurs = await erreursDeLAgent($, e.agentId)
     if (!erreurs) return r

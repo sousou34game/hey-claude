@@ -246,7 +246,9 @@ function dessinerTour(t) {
   poser(x.fichiers, t.fichiers.map(f => carteFichier(f.chemin, f.cree ? 'créé' : 'modifié')).join(''))
   x.fichiers.hidden = cours || !t.fichiers.length
   const b = cours ? '' : bilan(t)
-  poser(x.fin, cours ? '' : (t.etat === 'arrete' ? `<span class="lien">${t.echap ? 'Annulé avec Échap' : 'Arrêté'}</span>` : '') + (b ? `<button type="button" class="lien" data-etapes>Voir les étapes</button>${t.duree ? `<span class="temps">${duree(t.duree)}</span>` : ''}` : '') + (dire && t.etat !== 'erreur' ? '<button type="button" class="lien" data-copier>Copier</button>' : ''))
+  const modele = ['haiku', 'sonnet', 'opus'].includes(t.modele) ? t.modele[0].toUpperCase() + t.modele.slice(1) : ''
+  poser(x.fin, cours ? '' : (t.etat === 'arrete' ? `<span class="lien">${t.echap ? 'Annulé avec Échap' : 'Arrêté'}</span>` : '') + (b ? `<button type="button" class="lien" data-etapes>Voir les étapes</button>${t.duree ? `<span class="temps">${duree(t.duree)}</span>` : ''}` : '') + (dire && t.etat !== 'erreur' ? '<button type="button" class="lien" data-copier>Copier</button>' : '')
+    + (modele && dire && t.etat !== 'erreur' ? '<span class="modele" title="Modèle demandé par Hey Claude">' + modele + '</span>' : ''))
   x.fin.hidden = !x.fin._h
 }
 // la réponse est là : le film de l'essai, dans la bulle

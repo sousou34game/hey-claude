@@ -41,6 +41,7 @@ export async function commandeEco($: $, args: string) {
     await statut($)
     return `econome ${E.actif ? 'activé' : 'désactivé'} (le contexte déjà envoyé reste dans cette conversation).`
   }
+  if (!cmd && !E.actif) return 'Économe ' + VERSION + ' · désactivé. Pour l’activer sur ce profil, tape /eco on.'
   if (cmd === 'fond') {
     if (!E.embarque) return 'Réglage réservé à Hey Claude.'
     if (reste[0]==='on' || reste[0]==='off') {

@@ -4,7 +4,7 @@ import type { Page } from './page.ts'
 import type { Plage } from './reperes.ts'
 import type { Decision } from './decision.ts'
 export type $ = EngineInterface
-export const VERSION = '2.5.1'
+export const VERSION = '2.5.2'
 
 // délais et seuils que ECONOME_TEST=1 raccourcit
 export const R = {
@@ -132,7 +132,7 @@ const programme = () => ({
   test: false,
   hey: false,                          // lancé par Hey Claude (CLAUDE_BARRE=1)
   tableauxLus: 0, extraitsReutilises: 0, noticesCourtes: new Set<string>(),
-  syntheses: false, cwd: '', profil: '', embarque: false, cibles: 0, luEtape: 0,
+  syntheses: false, cwd: '', profil: '', embarque: false, modeleBarre: false, cibles: 0, luEtape: 0,
   base: '', home: '', scripts: '', node: 'node',
   sid: '',                             // id de session
   projet: '',                          // dossier de lancement ('' = dossier perso)

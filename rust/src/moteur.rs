@@ -294,8 +294,11 @@ static RE_CREER: LazyLock<Regex> = LazyLock::new(|| mots(r"cr[ée]e[rsz]?|fais|f
 static RE_OBJET: LazyLock<Regex> = LazyLock::new(|| mots(r"site|sites|appli|applis|application|app|jeu|jeux|page|interface|logiciel|extension|plugin|script|programme|outil|bot|projet|fonctionnalit[ée]s?|bouton|menu|niveau|mod[èe]le|animation|animations|vid[ée]o|vid[ée]os|montage|clip|clips|tiktok|reels?|shorts?|film|films|image|images|photo|photos|logo|affiche|visuel|visuels|design|maquette|pr[ée]sentation|diapo\p{L}*|musique|chanson|son|rendu|document|rapport|carte|dessin|illustration|th[èe]me|style"));
 static RE_ACTION: LazyLock<Regex> = LazyLock::new(|| mots(r"ouvr\p{L}*|lanc\p{L}*|ferm\p{L}*|cliqu\p{L}*|mets?|mettre|r[èée]gl\p{L}*|activ\p{L}*|d[ée]sactiv\p{L}*|install\p{L}*|t[ée]l[ée]charg\p{L}*|envoi\p{L}*|envoy\p{L}*|[ée]cri[st]|[ée]crire|tap\p{L}*|cherch\p{L}*|trouv\p{L}*|regard\p{L}*|v[ée]rifi\p{L}*|montr\p{L}*|jou(?:e|es|er|ez)|supprim\p{L}*|d[ée]plac\p{L}*|copi\p{L}*|rang\p{L}*|nettoi\p{L}*|configur\p{L}*|chang\p{L}*|baiss\p{L}*|monte|coupe|red[ée]marr\p{L}*|[ée]tein\p{L}*|rappell?\p{L}*|not(?:e|es|er)|ajout\p{L}*|cr[ée]\p{L}*|fai[st]|faire|lis|lire|r[ée]sum\p{L}*|traduis|[ée]cran|fichier|dossier|mail|message|internet|web|m[ée]t[ée]o|temps|actu\p{L}*|prix|aujourd'hui|demain|cette|ça"));
 
+static RE_ACCORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?iu)^\s*(?:(?:ok|oui|go|vas[- ]?y|allez|encore|pareil|fais[- ]le|réessaie)[\s,!.]*)+$").unwrap());
+
 fn choisir_modele(q: &str, avant: Option<&str>, joints: bool) -> &'static str {
-    if avant == Some("opus") {
+    // Une relance courte garde le contexte du travail. Une nouvelle question est réévaluée.
+    if avant == Some("opus") && (demande_suite(q) || RE_ACCORD.is_match(q)) {
         return "opus";
     }
     let n = q.chars().count();
@@ -306,6 +309,19 @@ fn choisir_modele(q: &str, avant: Option<&str>, joints: bool) -> &'static str {
         return "haiku";
     }
     "sonnet"
+}
+
+// Les changements manuels ne doivent pas influencer le prochain choix automatique.
+fn modele_pour_demande(preference: Option<&str>, q: &str, avant: Option<&str>, joints: bool) -> (&'static str, Option<String>) {
+    match preference {
+        Some("haiku") => ("haiku", None),
+        Some("sonnet") => ("sonnet", None),
+        Some("opus") => ("opus", None),
+        _ => {
+            let modele = choisir_modele(q, avant, joints);
+            (modele, Some(modele.into()))
+        }
+    }
 }
 
 /// « continue », « on en était où » : le fil d'avant reprend, même quand la conversation est neuve
@@ -447,6 +463,8 @@ fn lancer_moteur(e: &mut Etat, c: u64, reprise: Option<String>) -> bool {
         args.push("--plugin-dir".into());
         args.push(dir.to_string_lossy().into_owned());
         cmd.env("ECONOME_EMBARQUE", "1")
+            .env("HEY_MODELE_BARRE", "1")
+            .env_remove("ECONOME_TEST")
             .env("ECONOME_BASE", crate::comptes::base().join("econome"));
         noter(concat!("Économe intégré ", env!("CARGO_PKG_VERSION")));
     } else {
@@ -996,7 +1014,7 @@ fn commande_locale(q: &str) -> bool {
     matches!(q.split_whitespace().next(), Some("/eco" | "/pilote")) && !q.contains(['\r', '\n'])
 }
 
-/// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile, conv }.
+/// Une demande : texte simple (mobile) ou { question, contexte, fichiers, mobile, conv, modele }.
 pub fn demander(entree: Value) {
     let conv = {
         let e = ETAT.lock().unwrap();
@@ -1055,9 +1073,11 @@ pub fn demander(entree: Value) {
         return;
     };
     if !locale {
-        let avant = c.modele_avant.take().filter(|_| m.conv.modele.is_none() && demande_suite(&question));
-        let choisi = choisir_modele(&question, m.conv.modele.as_deref().or(avant.as_deref()), !fichiers.is_empty());
-        m.conv.modele = Some(choisi.into());
+        let avant = c.modele_avant.take().filter(|_| demande_suite(&question));
+        let (choisi, memoire) = modele_pour_demande(
+            d["modele"].as_str(), &question, m.conv.modele.as_deref().or(avant.as_deref()), !fichiers.is_empty(),
+        );
+        m.conv.modele = memoire;
         regler_modele(m, choisi);
     }
     let modele = m.modele.clone();
@@ -1087,7 +1107,7 @@ pub fn demander(entree: Value) {
         TEL.store(conv, Ordering::SeqCst);
         suit = true;
     }
-    let mut m = json!({ "k": "debut", "nouvelle": nouvelle, "modele": modele, "telephone": suit });
+    let mut m = json!({ "k": "debut", "nouvelle": nouvelle, "modele": (!locale).then_some(modele), "telephone": suit });
     if mobile {
         m["mobile"] = json!(true);
         m["q"] = json!(question);
@@ -1637,7 +1657,32 @@ mod tests_balises {
 }
 #[cfg(test)]
 mod tests_modele {
-    use super::choisir_modele;
+    use super::{choisir_modele, modele_pour_demande};
+
+    #[test]
+    fn choix_manuel_prioritaire() {
+        for nom in ["haiku", "sonnet", "opus"] {
+            let (choisi, memoire) = modele_pour_demande(Some(nom), "continue le code Rust", Some("opus"), true);
+            assert_eq!(choisi, nom);
+            assert_eq!(memoire, None);
+        }
+        let (choisi, memoire) = modele_pour_demande(Some("opus"), "bonjour", None, false);
+        assert_eq!(choisi, "opus");
+        assert_eq!(modele_pour_demande(Some("auto"), "bonjour", memoire.as_deref(), false).0, "haiku");
+    }
+
+    #[test]
+    fn auto_reevalue_les_nouvelles_questions() {
+        for pref in [None, Some("auto"), Some("inconnu")] {
+            let (_, avant) = modele_pour_demande(pref, "corrige ce code", None, false);
+            assert_eq!(avant.as_deref(), Some("opus"));
+            assert_eq!(modele_pour_demande(pref, "continue", avant.as_deref(), false).0, "opus");
+            assert_eq!(modele_pour_demande(pref, "ok go", avant.as_deref(), false).0, "opus");
+            assert_eq!(modele_pour_demande(pref, "bonjour", avant.as_deref(), false).0, "haiku");
+            assert_eq!(modele_pour_demande(pref, "bonjour", avant.as_deref(), true).0, "sonnet");
+        }
+    }
+
     #[test]
     fn creations_sur_opus() {
         assert_eq!(choisir_modele("tu va me faire une vidéo tiktok avec ces 2 vidéos brutes", None, false), "opus");

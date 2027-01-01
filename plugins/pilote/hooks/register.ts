@@ -876,7 +876,7 @@ export const register: Register = on => {
       await $.store.set(m[1]!, oui)
       await ecrireMaintenant($)
     }
-    return { text: `Pilote 2.5.1 · ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt : touche Échap pendant qu'il agit.`, isTextDisplayOnly: true as const }
+    return { text: `Pilote 2.5.2 · ${P.actif ? 'actif' : 'arrêté'} · chat ${P.avecChat ? 'affiché' : 'masqué'} · cadre jaune ${P.avecCadre ? 'activé' : 'désactivé'}. Arrêt : touche Échap pendant qu'il agit.`, isTextDisplayOnly: true as const }
   })
 
   on('tool.call', { tool: 'mcp__pilote__faire' }, async ($, e) => {
