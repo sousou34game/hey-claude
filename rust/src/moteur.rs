@@ -73,6 +73,8 @@ struct Conv {
     rappel_du_fil: bool,
     session_derniere: u64,
     session_conv: Option<String>,
+    projet: Option<String>, // le projet que Claude a choisi pour cette conversation
+    projet_vu: u64,         // ce qui s'est dit ailleurs dans le projet est connu jusque-là
     moteur: Option<Moteur>,
     fin_recue: bool,
     derniere_reponse: String,
@@ -144,6 +146,9 @@ impl Balises {
             }
             "fait" => reste.trim().parse::<u32>().ok().map(|n| json!({ "k": "coche", "n": n })),
             "filme" => Some(json!({ "k": "filme", "t": reste.trim() })),
+            "ouvre" => Some(json!({ "k": "ouvre", "t": reste.trim() })),
+            "projet" => Some(json!({ "k": "projet", "t": reste.trim() })),
+            "retiens" => Some(json!({ "k": "retiens", "t": reste.trim() })),
             _ => None,
         }
     }
@@ -197,10 +202,52 @@ fn rendre(conv: u64, l: impl IntoIterator<Item = Value>) {
     for v in l {
         if v["k"] == "filme" {
             crate::film::vouloir(conv, v["t"].as_str().unwrap_or(""));
+        } else if v["k"] == "ouvre" {
+            crate::film::ouvrir(conv, v["t"].as_str().unwrap_or(""));
         } else {
             dire(conv, v);
         }
     }
+}
+
+/// « projet » et « retiens » changent l'historique : la page reçoit seulement le nom du projet rejoint
+fn suivre_projet(e: &mut Etat, conv: u64, l: Vec<Value>) -> Vec<Value> {
+    l.into_iter()
+        .filter_map(|v| {
+            let t = v["t"].as_str().unwrap_or("");
+            match v["k"].as_str()? {
+                "projet" => {
+                    let id = if crate::projets::norme(t) == "aucun" { None } else { Some(crate::projets::rejoindre(&mut e.histo, t, maintenant_ms())?) };
+                    let c = e.c(conv);
+                    if c.projet == id {
+                        return None;
+                    }
+                    c.projet = id.clone();
+                    // à la première demande, la conversation n'est pas encore dans l'historique : memoriser() la rangera
+                    if let Some(cle) = c.session_conv.clone() {
+                        crate::projets::ranger(&mut e.histo, &cle, id.as_deref());
+                    }
+                    sauver_histo();
+                    let nom = id.and_then(|id| crate::projets::nom(&e.histo, &id).map(String::from));
+                    noter(format!("projet (fenêtre {}) : {}", conv, nom.as_deref().unwrap_or("aucun")));
+                    Some(json!({ "k": "projet", "nom": nom }))
+                }
+                "retiens" => {
+                    let id = e.c(conv).projet.clone()?;
+                    if crate::projets::retenir(&mut e.histo, &id, t) {
+                        sauver_histo();
+                    }
+                    None
+                }
+                _ => Some(v),
+            }
+        })
+        .collect()
+}
+/// les fiches des projets, à côté de l'historique qu'elles résument
+fn fiches_dossier(h: &Value) -> PathBuf {
+    let p = if h["commun"] == true { crate::partage::chemin() } else { crate::comptes::historique() };
+    p.with_file_name("projets")
 }
 
 fn lire_histo() -> Value {
@@ -1018,6 +1065,7 @@ fn oublier_si_vieille(e: &mut Etat, conv: u64) -> bool {
     }
     let avant = c.session_id.take();
     c.session_conv = None;
+    c.projet = None;
     c.profil_session = None;
     c.rappel_du_fil = false;
     let modele = avant.and_then(|s| e.conv_etat.get(&s).and_then(|x| x.modele.clone()));
@@ -1130,10 +1178,25 @@ pub fn demander(entree: Value) {
     if c.session_conv.is_some() && c.profil_session.as_deref() != Some(&profil) {
         c.rappel_du_fil = true;
     }
+    let premiere = c.session_id.is_none() && c.session_conv.is_none();
+    let (id_projet, vu, cle_conv) = (c.projet.clone(), c.projet_vu, c.session_conv.clone().unwrap_or_default());
+    c.projet_vu = maintenant;
     let rappel = if !locale && c.rappel_du_fil {
         let cle = c.session_conv.clone().unwrap_or_default();
         crate::partage::rappel(&e.histo, &cle)
     } else { None };
+    // « /compact »… part tel quel : une ligne devant en ferait une question
+    let ctx_projet = if locale || question.starts_with('/') {
+        None
+    } else if premiere {
+        let d = fiches_dossier(&e.histo);
+        if let Err(err) = crate::projets::ecrire_fiches(&e.histo, &d, maintenant) {
+            noter(format!("fiches des projets : {}", err));
+        }
+        crate::projets::accueil(&e.histo, &d, maintenant)
+    } else {
+        id_projet.and_then(|id| crate::projets::nouveautes(&e.histo, &id, &cle_conv, vu))
+    };
     let i = e.convs.iter().position(|c| c.id == conv).unwrap();
     let c = &mut e.convs[i];
     let Some(m) = c.moteur.as_mut() else {
@@ -1148,6 +1211,7 @@ pub fn demander(entree: Value) {
         m.conv.modele = memoire;
         regler_modele(m, choisi);
         if let Some(rappel) = rappel { texte.insert_str(0, &rappel); }
+        if let Some(ctx) = ctx_projet { texte = crate::projets::devant(&texte, &ctx); }
         c.rappel_du_fil = false;
     }
     let modele = m.modele.clone();
@@ -1235,6 +1299,7 @@ fn traiter(e: &mut Etat, conv: u64, j: &Value) {
                     dire(conv, json!({ "k": "pensee", "t": ev["delta"]["text"] }));
                 } else {
                     let l = e.c(conv).balises.passer(ev["delta"]["text"].as_str().unwrap_or(""));
+                    let l = suivre_projet(e, conv, l);
                     rendre(conv, l);
                 }
             } else if ev["delta"]["type"] == "thinking_delta" {
@@ -1456,20 +1521,9 @@ fn phrase_orale(nom: &str, i: &Value) -> &'static str {
     if nom.starts_with("mcp__pilote__") {
         return ""; // Mini (le personnage) annonce déjà ses gestes à voix haute
     }
+    // plus de « je lis un fichier » ni « je lance une commande » à voix haute : le travail reste visible à l'écran
     match nom {
-        "Read" => "Je lis un fichier.",
-        "Edit" | "Write" => "Je modifie un fichier.",
-        "Grep" | "Glob" => "Je cherche dans tes fichiers.",
-        "Bash" | "PowerShell" => "Je lance une petite commande.",
-        "WebSearch" => "Je cherche sur internet.",
-        "WebFetch" => "Je lis une page internet.",
-        "Agent" | "Task" => {
-            if i["subagent_type"].as_str().unwrap_or("").starts_with("pilote") {
-                "Mini, à toi de jouer !"
-            } else {
-                "Je confie une partie du travail à un assistant."
-            }
-        }
+        "Agent" | "Task" if i["subagent_type"].as_str().unwrap_or("").starts_with("pilote") => "Mini, à toi de jouer !",
         _ => "",
     }
 }
@@ -1519,6 +1573,7 @@ pub fn nouvelle(conv: Option<u64>) {
     let c = e.c(conv);
     c.session_id = None;
     c.session_conv = None;
+    c.projet = None;
     c.profil_session = None;
     c.rappel_du_fil = false;
     prechauffer(&mut e, conv);
@@ -1577,12 +1632,16 @@ pub fn memoriser(x: Value) {
     let profil = e.c(conv).profil_session.clone().unwrap_or_else(crate::comptes::actif);
     let rappel = e.c(conv).rappel_du_fil;
     let commun = e.histo["commun"] == true;
+    let projet = e.c(conv).projet.clone().filter(|id| crate::projets::existe(&e.histo, id));
     let convs = e.histo["conversations"].as_array_mut().unwrap();
     let pos = convs.iter().position(|x| x["cle"].as_str() == Some(&cle));
     let mut c = match pos {
         Some(i) => convs.remove(i),
-        None => json!({ "cle": cle, "titre": q.chars().take(90).collect::<String>(), "cree": maintenant_ms(), "echanges": [] }),
+        None => json!({ "cle": cle, "titre": q.chars().take(90).collect::<String>(), "cree": maintenant_ms(), "echanges": [], "projet": null }),
     };
+    if projet.is_some() {
+        c["projet"] = json!(projet);
+    }
     let quand = maintenant_ms();
     if let Some(l) = x["travaux"].as_array().filter(|l| !l.is_empty()) {
         let _ = std::fs::create_dir_all(travaux_dossier());
@@ -1613,7 +1672,7 @@ pub fn memoriser(x: Value) {
         n["films"] = json!(films);
     }
     // ce qui permet de revoir le travail tel qu'il s'est passé : étapes, plan, réponse finale, question en suspens
-    for k in ["etapes", "plan"] {
+    for k in ["etapes", "plan", "joints"] {
         if let Some(l) = x[k].as_array().filter(|l| !l.is_empty()) {
             n[k] = json!(l.iter().take(60).collect::<Vec<_>>());
         }
@@ -1660,10 +1719,10 @@ pub fn historique() -> Value {
             let fin: String = der["fin"].as_str().unwrap_or("").replace("**", "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
             let titre = c["titre"].as_str().unwrap_or("").split("\n+ ").next().unwrap_or("");
             let fenetre = e.convs.iter().find(|f| f.session_conv.is_some() && f.session_conv.as_deref() == c["cle"].as_str()).map(|f| f.id);
-            json!({ "cle": c["cle"], "titre": titre, "maj": c["maj"], "n": ech.len(), "texte": texte, "fin": fin, "attend": der["attend"].as_bool().unwrap_or(false), "fenetre": fenetre })
+            json!({ "cle": c["cle"], "titre": titre, "maj": c["maj"], "n": ech.len(), "texte": texte, "fin": fin, "attend": der["attend"].as_bool().unwrap_or(false), "fenetre": fenetre, "projet": c["projet"] })
         })
         .collect();
-    json!({ "conversations": convs, "demandes": e.histo["demandes"] })
+    json!({ "conversations": convs, "demandes": e.histo["demandes"], "projets": crate::projets::tous(&e.histo) })
 }
 pub fn historique_court() -> Value {
     let e = ETAT.lock().unwrap();
@@ -1678,6 +1737,48 @@ pub fn historique_court() -> Value {
         .collect();
     json!(convs)
 }
+/// Les conversations d'avant les projets : Claude les range une fois pour toutes, en arrière-plan.
+pub fn trier_anciennes() {
+    static LANCE: AtomicBool = AtomicBool::new(false);
+    if LANCE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(20));
+        let question = {
+            let e = ETAT.lock().unwrap();
+            if e.histo["trie"] == true || e.histo["lectureSeule"] == true { None } else { crate::projets::question_tri(&e.histo) }
+        };
+        let Some((q, cles)) = question else { return };
+        let rep = match crate::ia::une_reponse("sonnet", "medium", &q) {
+            Ok(r) => r,
+            Err(err) => return noter(format!("projets : anciennes conversations pas rangées ({})", err)),
+        };
+        let mut g = ETAT.lock().unwrap();
+        let e = &mut *g;
+        // le compte a changé entre-temps : ce n'est plus le même historique
+        if !e.histo["conversations"].as_array().unwrap().iter().any(|c| c["cle"].as_str().is_some_and(|k| cles.iter().any(|x| x == k))) {
+            return;
+        }
+        let p = if e.histo["commun"] == true { crate::partage::chemin() } else { crate::comptes::historique() };
+        if let Err(err) = crate::partage::ecrire(&p.with_extension("avant-projets.json"), &e.histo) {
+            return noter(format!("projets : pas de copie de l'historique, rien n'est rangé ({})", err));
+        }
+        let Some(n) = crate::projets::appliquer_tri(&mut e.histo, &cles, &rep, maintenant_ms()) else {
+            return noter("projets : réponse illisible, anciennes conversations pas rangées");
+        };
+        e.histo["trie"] = json!(true);
+        // celles qui sont ouvertes en ce moment suivent
+        for f in e.convs.iter_mut().filter(|f| f.projet.is_none()) {
+            let Some(cle) = f.session_conv.clone() else { continue };
+            f.projet = e.histo["conversations"].as_array().unwrap().iter().find(|c| c["cle"].as_str() == Some(&cle)).and_then(|c| c["projet"].as_str().map(String::from));
+        }
+        noter(format!("projets : {} conversations rangées sur {}", n, cles.len()));
+        drop(g);
+        sauver_histo();
+    });
+}
+
 /// conv None : dans la fenêtre du téléphone
 pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize) -> Value {
     let mut g = ETAT.lock().unwrap();
@@ -1690,6 +1791,8 @@ pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize)
     f.session_conv = Some(cle.to_string());
     f.profil_session = Some(c["profil"].as_str().map(String::from).unwrap_or_else(crate::comptes::actif));
     f.rappel_du_fil = c["rappel"] == true;
+    f.projet = c["projet"].as_str().map(String::from);
+    f.projet_vu = c["maj"].as_u64().unwrap_or(0);
     f.session_id = Some(c["reprise"].as_str().or(c["cle"].as_str()).unwrap_or(cle).to_string());
     f.session_derniere = maintenant_ms();
     prechauffer(e, conv);
@@ -1703,10 +1806,11 @@ pub fn reprendre_conversation(conv: Option<u64>, cle: &str, max_captures: usize)
             let caps: Vec<String> = x["captures"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| PathBuf::from(f).exists()).collect();
             let debut = caps.len().saturating_sub(max_captures);
             let vignettes: Vec<Value> = caps[debut..].iter().filter_map(|f| image::open(f).ok().map(|img| json!({ "src": vignette(&img), "fichier": f }))).collect();
-            let mut m = json!({ "q": x["q"], "modele": x["modele"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
+            let mut m = json!({ "q": x["q"], "modele": x["modele"], "r": x["r"], "fin": x["fin"], "etapes": x["etapes"], "plan": x["plan"], "joints": x["joints"], "duree": x["duree"], "fichiers": if x["fichiers"].is_array() { x["fichiers"].clone() } else { json!([]) }, "captures": vignettes });
             m["films"] = x["films"].as_array().into_iter().flatten().filter_map(|f| {
                 let mut v = crate::film::relire(f["f"].as_str()?)?;
                 v["moments"] = f["m"].clone();
+                v["etape"] = f["k"].clone();
                 Some(v)
             }).collect();
             if !telephone && i + 12 >= n {
@@ -1738,7 +1842,9 @@ mod tests_balises {
         assert_eq!(jouer(&["Voilà.\n[[fait: 1]]\nEnsuite [1] et [[note]] fin"]), "Voilà.\n<coche1>Ensuite [1] et [[note]] fin");
         assert_eq!(jouer(&["un tableau [", "0] puis ["]), "un tableau [0] puis [");
         assert_eq!(jouer(&["[[fait: 1]][[fait: 2]] Terminé"]), "<coche1><coche2>Terminé");
+        assert_eq!(jouer(&["[[projet: Site Pol", "ish]]\n[[retiens: fond blanc]]\nOk."]), "<projet0><retiens0>Ok.");
         assert_eq!(jouer(&["Je lance le jeu.\n[[filme: Counter", "-Strike 2]]\nLes bots arrivent."]), "Je lance le jeu.\n<filme0>Les bots arrivent.");
+        assert_eq!(jouer(&["Je t'ouvre la page.\n[[ouvre: i", "ci]]\nVoilà."]), "Je t'ouvre la page.\n<ouvre0>Voilà.");
     }
 }
 #[cfg(test)]
@@ -1827,3 +1933,4 @@ mod tests_econome {
         assert!(!echo_de(&json!("Contrôle du plugin econome"), "ma demande"));
     }
 }
+

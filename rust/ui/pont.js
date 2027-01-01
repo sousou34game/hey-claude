@@ -17,6 +17,7 @@
     icone: url => inv('icone', { url }),
     voix: t => inv('voix', { t }),
     config: () => inv('config'),
+    venir: film => inv('venir', { film }),
     essaiVoix: id => inv('voix_essai', { id }),
     choisirVoix: id => inv('voix_choisir', { id }),
     voixActive: v => inv('voix_active', { v: !!v }),
@@ -26,6 +27,8 @@
     conversation: (conv, cle) => inv('conversation', { conv, cle }),
     ouvrirCapture: f => inv('ouvrir_capture', { f }),
     collerImage: o => inv('coller_image', o),
+    collerFichiers: () => inv('coller_fichiers'),
+    apercu: f => inv('apercu', { f }),
     annulerVoix: () => {},
     glisse: v => inv('glisse', { v: !!v }),
     log: t => inv('log', { t: String(t) }),
@@ -52,13 +55,10 @@
     // ───── fichiers glissés dans la barre (Tauri donne les vrais chemins) ─────
     T.webview.getCurrentWebview().onDragDropEvent(e => {
       const p = e.payload
-      if (p.type === 'enter') { corps.classList.add('survol'); window.barre.glisse(true) }
-      else if (p.type === 'leave') { corps.classList.remove('survol'); window.barre.glisse(false) }
-      else if (p.type === 'drop') {
-        corps.classList.remove('survol'); window.barre.glisse(false)
-        for (const f of p.paths || []) try { ajouterFichier(f) } catch { /* page pas prête */ }
-        $('#saisie').focus()
-      }
+      if (p.type === 'enter') POCHE.entrer(p.paths, p.position?.x)
+      else if (p.type === 'over') POCHE.suivre(p.position?.x)
+      else if (p.type === 'leave') POCHE.sortir()
+      else if (p.type === 'drop') POCHE.lacher(p.paths)
     })
 
     // ───── position du logo : le petit personnage en sort à l'ouverture ─────

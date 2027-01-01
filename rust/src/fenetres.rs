@@ -547,7 +547,7 @@ pub fn regler(cle: &str, v: Value) {
             conf_poser(cle, v);
             regler_taches();
         }
-        "filmer" => conf_poser(cle, v),
+        "filmer" | "bureauApart" => conf_poser(cle, v),
         "icone" | "iconeOpacite" => {
             conf_poser(cle, v);
             crate::icone::regler();

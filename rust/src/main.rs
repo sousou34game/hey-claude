@@ -5,8 +5,10 @@
 mod appel;
 mod comptes;
 mod partage;
+mod projets;
 mod distant;
 mod fenetres;
+mod fichiers;
 mod film;
 mod ia;
 mod icone;
@@ -477,6 +479,11 @@ async fn taille(h: f64) {
 async fn mode(plein: bool, garder: bool) {
     fenetres::mode(plein, garder);
 }
+/// la fenêtre que Claude essaie sur son bureau vient devant l'utilisateur, à sa demande
+#[tauri::command]
+async fn venir(film: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || film::venir(film)).await;
+}
 #[tauri::command]
 async fn regler(cle: String, v: Value) {
     fenetres::regler(&cle, v);
@@ -570,7 +577,7 @@ async fn config() -> Value {
     json!({
         "raccourci": FEN.lock().unwrap().raccourci, "voixActive": conf_bool("voixActive", true), "voix": conf_str("voix"), "liste": liste, "qwenPret": false,
         "appel": conf_bool("appel", false), "appelPossible": ecoute && appel::possible(), "ecoutePossible": ecoute,
-        "icone": conf_bool("icone", false), "iconeOpacite": conf_num("iconeOpacite", 10.0), "taches": conf_bool("taches", true), "filmer": conf_bool("filmer", true),
+        "icone": conf_bool("icone", false), "iconeOpacite": conf_num("iconeOpacite", 10.0), "taches": conf_bool("taches", true), "filmer": conf_bool("filmer", true), "bureauApart": conf_bool("bureauApart", true),
     })
 }
 #[tauri::command]
@@ -616,6 +623,20 @@ async fn coller_image(request: tauri::ipc::Request<'_>) -> Result<String, String
     let f = dossier.join(format!("capture {}.png", chrono::Local::now().format("%d-%m %Hh%Mm%Ss")));
     std::fs::write(&f, octets).map_err(|e| e.to_string())?;
     Ok(f.to_string_lossy().to_string())
+}
+/// les fichiers copiés dans l'Explorateur : leurs emplacements, rien d'autre
+#[tauri::command]
+async fn coller_fichiers() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(fichiers::copies).await.unwrap_or_default()
+}
+/// la petite image d'un fichier (un fil à part : un disque en ligne peut être lent)
+#[tauri::command]
+async fn apercu(f: String) -> Value {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(fichiers::apercu(&f));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(8)).unwrap_or(Value::Null)).await.unwrap_or(Value::Null)
 }
 #[tauri::command]
 async fn glisse(v: bool) {
@@ -764,8 +785,8 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
-            taille, mode, regler, transcrire, ecoute, demander, arreter, nouvelle, activer, fermer, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
-            voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, glisse, log, ouvrir_lien, usage,
+            taille, mode, regler, venir, transcrire, ecoute, demander, arreter, nouvelle, activer, fermer, cacher_barre, parle, perso_parle, dictee, icone, voix, config, voix_essai, voix_choisir,
+            voix_active, memoriser, demande, historique, conversation, ouvrir_capture, coller_image, coller_fichiers, apercu, glisse, log, ouvrir_lien, usage,
             montrer_fichier, pos_logo, etat_connexion, se_connecter, code_connexion, reessayer,
             comptes_liste, reunir_conversations, compte_changer, compte_retirer, compte_ajouter, connexion_annuler
         ])
@@ -790,6 +811,8 @@ fn main() {
                 *RESSOURCES.lock().unwrap() = r;
             }
             noter(format!("démarrage Hey Claude {} (Rust)", env!("CARGO_PKG_VERSION")));
+            // la voix Mini n'existe plus : qui l'avait choisie revient à Vivienne
+            if conf_str("voix") == "fr-FR-EloiseNeural" { conf_poser("voix", json!("fr-FR-VivienneMultilingualNeural")); }
             demarrer_messager(h.clone());
             film::preparer();
 

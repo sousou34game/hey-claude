@@ -23,7 +23,7 @@ function enDirect(t) {
 function recevoirFilm(m) {
   let t = tours.find(t => t.films.some(f => f.id === m.id)), f = t && t.films.find(f => f.id === m.id)
   if (m.etat === 'debut') {
-    if (!f) { t = courant(); if (!t) return; f = unFilm(t, m); t.films.push(f) }
+    if (!f) { t = courant(); if (!t) return; f = unFilm(t, m); f.etape = t.plan.length ? iciPlan(t) : -1; t.films.push(f) }
     Object.assign(f, { l: m.l, h: m.h, debut: m.debut, titre: m.titre })
   }
   if (!f) return
@@ -60,7 +60,7 @@ const formeDe = f => { const r = f.l / f.h; return r < 1 ? Math.max(.42, r) : Ma
 // ───────── le lecteur : une image, une réglette, une phrase ─────────
 function lecteur(f) {
   const e = el(`<div class="film"><div class="cadre"><div class="image"><canvas></canvas><video muted playsinline preload="none"></video><div class="clics"></div></div>
-    <div class="touches" aria-hidden="true"></div><button type="button" class="lire" aria-label="Voir l’essai">${LIRE}</button></div><p class="en-direct"><b><i></i>En direct</b><span></span></p>
+    <div class="touches" aria-hidden="true"></div><button type="button" class="lire" aria-label="Voir l’essai">${LIRE}</button></div><p class="en-direct"><b><i></i>En direct</b><span></span><button type="button" class="venir" hidden>Voir la fenêtre</button></p>
     <div class="reglette"><button type="button" class="joue" aria-label="Lecture ou pause">${LIRE}</button><div class="rail" role="slider" tabindex="0" aria-label="Moment de l’essai" aria-valuemin="0"><i></i></div><time></time><button type="button" class="lien vite" title="Vitesse">× 1</button><button type="button" class="lien ouvre" title="Ouvrir la vidéo">Ouvrir</button></div>
     <p class="legende"></p><div class="paroles"></div></div>`)
   const $$ = s => e.querySelector(s), video = $$('video'), toile = $$('canvas'), rail = $$('.rail'), touches = $$('.touches'), clics = $$('.clics')
@@ -93,7 +93,7 @@ function lecteur(f) {
     maj() {
       const direct = !f.fin, r = f.l / f.h
       e.classList.toggle('direct', direct); e.style.setProperty('--image', r); e.classList.toggle('haut', r < 1); e.style.setProperty('--cadre', formeDe(f))
-      $$('.en-direct span').textContent = f.titre
+      $$('.en-direct span').textContent = f.titre; const va = $$('.venir'); va.hidden = !/^(?:fenetre|jeu|appli)/.test(f.quoi || ''); va.onclick = ev => { ev.stopPropagation(); B.venir(f.id) }
       if (direct) { if (!large) { large = true; regarder(); for (const k of f.tenues) v.geste({ k, b: 1 }) } return }
       if (!video.src) {
         video.poster = f.affiche; video.src = f.url; v.effacer()

@@ -1,6 +1,7 @@
 // Les essais en vidéo : quand Claude teste un jeu, un site, un mod ou une appli, on voit ce qui se passe, en direct
 // puis en film dans sa réponse. Ce qu'il lance se filme tout seul ; le reste, il le nomme : « [[filme: titre]] ».
 // Les moments où rien ne bouge sont coupés. Tout reste sur ce PC (films/ dans les données).
+mod bureau;
 mod capture;
 mod encodeur;
 mod page;
@@ -43,6 +44,9 @@ struct Suivi {
     connus: HashMap<u32, Option<(String, String)>>, // programmes déjà regardés
     apercues: HashSet<isize>,                     // vues au passage d'avant : une fenêtre qui ne fait que passer ne compte pas
     voulu: Option<String>,
+    avant: HashSet<isize>, // tout ce qui était ouvert quand la demande a commencé : rien de cela ne change de bureau
+    ici: bool,             // « ouvre-moi… » : ce qui s'ouvre reste devant l'utilisateur
+    amenes: HashSet<u32>,  // les programmes ouverts pour lui, ou qu'il a fait venir
 }
 static SUIVIS: LazyLock<Mutex<Vec<Suivi>>> = LazyLock::new(|| Mutex::new(vec![]));
 fn suivi<R>(conv: u64, f: impl FnOnce(&mut Suivi) -> R) -> R {
@@ -64,6 +68,7 @@ struct Tournage {
     conv: u64,
     quoi: Quoi,
     coupez: Arc<AtomicBool>,
+    film: Arc<AtomicU64>, // celui qui se tourne en ce moment
 }
 static TOURNAGES: LazyLock<Mutex<Vec<Tournage>>> = LazyLock::new(|| Mutex::new(vec![]));
 
@@ -72,10 +77,16 @@ pub fn preparer() {
     let _ = std::fs::create_dir_all(dossier());
     let _ = std::fs::write(DONNEES.join("regarder.cjs"), include_str!("regarder.cjs"));
     std::thread::spawn(nettoyer);
-    std::thread::spawn(|| loop {
+    bureau::guetter();
+    let mut tour = 0u32;
+    std::thread::spawn(move || loop {
         let l: Vec<u64> = SUIVIS.lock().unwrap().iter().filter(|s| s.actif).map(|s| s.conv).collect();
         if permis() {
             l.iter().for_each(|c| guetter(*c));
+        }
+        tour += 1;
+        if tour % 16 == 0 {
+            bureau::fermer_si_vide();
         }
         std::thread::sleep(Duration::from_millis(if l.is_empty() { 700 } else { 250 }));
     });
@@ -104,6 +115,7 @@ pub fn naissance(conv: u64, processus: *mut std::ffi::c_void) {
         s.marque = m;
         s.connus.clear();
         s.vieilles.clear();
+        s.amenes.clear();
     });
 }
 pub fn demande(conv: u64) {
@@ -112,6 +124,7 @@ pub fn demande(conv: u64) {
         s.libre = false;
         s.neuf = true;
         s.voulu = None;
+        s.ici = false;
     });
     // tout de suite : une appli s'ouvre parfois en une demi-seconde
     std::thread::spawn(move || guetter(conv));
@@ -149,6 +162,50 @@ pub fn vouloir(conv: u64, quoi: &str) {
         suivi(conv, |s| s.voulu = Some(q));
     }
 }
+/// Un programme lancé par Claude ? Oui(vrai) : il est pour l'utilisateur, il reste devant lui.
+fn de_claude(pid: u32) -> Option<bool> {
+    let mut l = SUIVIS.lock().unwrap();
+    let s = l.iter_mut().find(|s| s.marque.as_ref().is_some_and(|m| m.processus().contains(&pid)))?;
+    let (n, ligne) = programme(pid)?;
+    // le navigateur où l'utilisateur a ses affaires n'est jamais déplacé
+    if a_nous(&n) || (navigateur(&n) && !d_essai(&ligne)) {
+        return None;
+    }
+    if s.ici {
+        s.amenes.insert(pid);
+    }
+    Some(s.amenes.contains(&pid))
+}
+/// « [[ouvre: ici]] » : ce qui suit est pour l'utilisateur ; « [[ouvre: à part]] » : de nouveau des essais ;
+/// « [[ouvre: titre]] » : cette fenêtre-là vient sur son bureau
+pub fn ouvrir(conv: u64, quoi: &str) {
+    let q = quoi.trim().trim_matches(['«', '»', '"', ' ']).to_lowercase();
+    match q.as_str() {
+        "ici" | "" => suivi(conv, |s| s.ici = true),
+        "à part" | "a part" | "là-bas" => suivi(conv, |s| s.ici = false),
+        q => {
+            if let Some(f) = nommee(&fenetres(), q) {
+                amener(conv, f);
+            }
+        }
+    }
+}
+fn amener(conv: u64, f: &Ouverte) {
+    suivi(conv, |s| s.amenes.insert(f.pid));
+    bureau::ramener(f.h);
+}
+/// depuis le direct : « voir en vrai »
+pub fn venir(film: u64) {
+    let Some((conv, h)) = TOURNAGES.lock().unwrap().iter().find_map(|t| match t.quoi {
+        Quoi::Fenetre(h) if t.film.load(SeqCst) == film => Some((t.conv, h)),
+        _ => None,
+    }) else {
+        return;
+    };
+    if let Some(f) = fenetres().iter().find(|f| f.h == h) {
+        amener(conv, f);
+    }
+}
 fn est_ecran(q: &str) -> bool {
     matches!(q, "écran" | "ecran" | "l'écran" | "l’écran" | "tout l'écran" | "tout l’écran")
 }
@@ -169,6 +226,7 @@ fn a_nous(nom: &str) -> bool {
 fn guetter(conv: u64) {
     let toutes = fenetres();
     let mut a_lancer: Vec<(Quoi, String, Option<String>)> = vec![];
+    let mut a_ranger = None;
     suivi(conv, |s| {
         let pids: HashSet<u32> = s.marque.as_ref().map(|m| m.processus()).unwrap_or_default().into_iter().collect();
         s.connus.retain(|p, _| pids.contains(p));
@@ -184,12 +242,17 @@ fn guetter(conv: u64) {
         }
         if s.neuf {
             s.neuf = false;
+            s.avant = toutes.iter().map(|f| f.h).collect();
             s.vieilles = toutes.iter().filter(|f| pids.contains(&f.pid)).map(|f| f.h).collect();
         }
         if let Some(q) = &s.voulu {
             if est_ecran(q) {
                 a_lancer.push((Quoi::Ecran, "L’écran".into(), None));
             } else if let Some(f) = nommee(&toutes, q) {
+                // lancé par Steam ou un autre : il ne descend pas de Claude, mais c'est bien son essai
+                if !s.ici && !s.avant.contains(&f.h) && !s.amenes.contains(&f.pid) && bureau::permis() && !programme(f.pid).is_some_and(|(n, l)| n == "explorer" || (navigateur(&n) && !d_essai(&l))) {
+                    a_ranger = Some(f.h);
+                }
                 a_lancer.push((Quoi::Fenetre(f.h), f.titre.clone(), None));
             }
         }
@@ -206,6 +269,9 @@ fn guetter(conv: u64) {
         }
         s.apercues = siennes.iter().map(|f| f.h).collect();
     });
+    if let Some(h) = a_ranger.filter(|h| !bureau::chez_nous(*h)) {
+        bureau::emmener(h);
+    }
     for (quoi, titre, ligne) in a_lancer {
         tourner(conv, quoi, titre, ligne);
     }
@@ -228,21 +294,22 @@ fn nommee<'a>(toutes: &'a [Ouverte], q: &str) -> Option<&'a Ouverte> {
 }
 
 fn tourner(conv: u64, quoi: Quoi, titre: String, ligne: Option<String>) {
+    let la = Arc::new(AtomicU64::new(0));
     let coupez = Arc::new(AtomicBool::new(false));
     {
         let mut l = TOURNAGES.lock().unwrap();
         if l.iter().any(|t| t.quoi == quoi) || l.iter().filter(|t| t.conv == conv).count() >= A_LA_FOIS {
             return;
         }
-        l.push(Tournage { conv, quoi: quoi.clone(), coupez: coupez.clone() });
+        l.push(Tournage { conv, quoi: quoi.clone(), coupez: coupez.clone(), film: la.clone() });
     }
     std::thread::spawn(move || {
         preparer_fil();
         let q = quoi.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match q {
             Quoi::Navigateur(_) => filmer_pages(conv, &ligne.unwrap_or_default(), &coupez),
-            Quoi::Fenetre(h) => filmer_prise(conv, Some(h), titre, &coupez),
-            Quoi::Ecran => filmer_prise(conv, None, titre, &coupez),
+            Quoi::Fenetre(h) => filmer_prise(conv, Some(h), titre, &coupez, &la),
+            Quoi::Ecran => filmer_prise(conv, None, titre, &coupez, &la),
         }));
         if r.is_err() {
             noter("films : un tournage s'est arrêté tout seul");
@@ -258,7 +325,7 @@ fn tourner(conv: u64, quoi: Quoi, titre: String, ligne: Option<String>) {
     });
 }
 
-fn filmer_prise(conv: u64, h: Option<isize>, titre: String, coupez: &AtomicBool) -> bool {
+fn filmer_prise(conv: u64, h: Option<isize>, titre: String, coupez: &AtomicBool, la: &AtomicU64) -> bool {
     let mut p = match Prise::ouvrir(h, h.is_none()) {
         Ok(p) => p,
         Err(e) => {
@@ -269,6 +336,7 @@ fn filmer_prise(conv: u64, h: Option<isize>, titre: String, coupez: &AtomicBool)
     let mut film = Film::nouveau(conv, titre, if h.is_some() { "fenetre" } else { "ecran" });
     while !coupez.load(SeqCst) && !p.finie() {
         let t = Instant::now();
+        la.store(film.id, SeqCst);
         // l'essai est rendu et l'utilisateur s'en sert à son tour : ce n'est plus un essai
         let a_lui = h.is_none_or(capture::en_main) && film.images % 15 == 0 && suivi(conv, |s| s.libre);
         if a_lui || film.rang >= SUITES_MAX {
@@ -673,4 +741,72 @@ fn nettoyer() {
 #[allow(dead_code)] // pour le banc d'essai
 pub fn en_direct() -> Vec<u64> {
     DIRECTS.lock().unwrap().keys().copied().collect()
+}
+
+#[cfg(test)]
+mod essais {
+    use super::*;
+    /// HEY_ESSAI : la ligne à lancer (par défaut, une petite fenêtre animée)
+    #[test]
+    #[ignore = "ouvre une vraie fenêtre, sur un autre bureau"]
+    fn un_essai_part_sur_l_autre_bureau_et_se_filme() {
+        preparer_fil();
+        let conv = 987;
+        let avant = bureau::actuel();
+        let devant = bureau::devant();
+        bureau::guetter();
+        std::thread::sleep(Duration::from_millis(300));
+        let ligne = std::env::var("HEY_ESSAI").unwrap();
+        let mut c = std::process::Command::new("cmd");
+        use std::os::windows::process::CommandExt;
+        c.raw_arg(format!("/c {}", ligne)).creation_flags(0x0800_0000);
+        let mut enfant = c.spawn().unwrap();
+        use std::os::windows::io::AsRawHandle;
+        naissance(conv, enfant.as_raw_handle());
+        let t = Instant::now();
+        let (mut vue, mut change, mut vole) = (None, 0, 0);
+        while t.elapsed() < Duration::from_secs(20) && vue.is_none() {
+            let pids = suivi(conv, |s| s.marque.as_ref().unwrap().processus());
+            vue = fenetres().into_iter().find(|f| pids.contains(&f.pid) && bureau::chez_nous(f.h));
+            change += (bureau::actuel() != avant) as u32;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let f = vue.expect("aucune fenêtre n'est partie");
+        println!("partie : « {} » {} ms, devant avant {:?}, maintenant {:?}", f.titre, t.elapsed().as_millis(), devant, bureau::devant());
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut p = Prise::ouvrir(Some(f.h), false).unwrap();
+        let (mut images, mut bouge, mut avant_image, mut derniere) = (0, 0, vec![], None);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            if let Some(v) = p.image() {
+                images += 1;
+                let e = v.empreinte();
+                bouge += (e.len() == avant_image.len() && ecart(&e, &avant_image) > 0) as u32;
+                avant_image = e;
+                derniere = Some(v);
+            }
+            change += (bureau::actuel() != avant) as u32;
+            vole += (bureau::devant().0 == f.h) as u32;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        println!("en 5 s : {} images, {} différentes ; bureau changé {} fois, clavier pris {} fois", images, bouge, change, vole);
+        if let Some(v) = derniere {
+            let (l, h, px) = v.reduite(900);
+            std::fs::write(std::env::var("HEY_IMAGE").unwrap(), jpeg_rgb(&px, l, h, 85)).unwrap();
+        }
+        drop(p);
+        if std::env::var("HEY_RAMENER").is_ok() {
+            println!("ramenée : {} ; encore là-bas : {}", bureau::ramener(f.h), bureau::chez_nous(f.h));
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        for p in suivi(conv, |s| s.marque.as_ref().unwrap().processus()) {
+            let _ = crate::outils::commande("taskkill").args(["/F", "/PID", &p.to_string()]).output();
+        }
+        let _ = enfant.wait();
+        std::thread::sleep(Duration::from_millis(800));
+        bureau::fermer_si_vide();
+        bureau::revenir(avant);
+        println!("bureau refermé : {} ; même bureau qu'au début : {}", !bureau::ouvert(), bureau::actuel() == avant);
+        assert!(change == 0 && vole == 0 && bouge > 20 && !bureau::ouvert());
+    }
 }

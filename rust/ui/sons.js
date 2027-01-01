@@ -265,6 +265,9 @@ const SONS = (() => {
     fermer: () => jouer(t => { souffle(t, 0.28, 2000, 450, 0.05); note(880, t, 0.35, 0.18); note(587.3, t + 0.08, 0.55, 0.16) }),
     // envoi : petit « pluck » qui part vers le haut + souffle bref (la question s'envole)
     envoyer: () => jouer(t => { souffle(t, 0.22, 900, 3600, 0.06); note(659.3, t, 0.3, 0.26, 1.5) }),
+    // un fichier approche : la barre s'ouvre, à peine un souffle ; il se colle : un petit « toc » par fichier
+    poche: () => jouer(t => { souffle(t, 0.26, 400, 1500, 0.05); note(440, t + 0.02, 0.3, 0.1, 1.25) }),
+    coller: n => jouer(t => { for (let i = 0; i < Math.min(n, 4); i++) { souffle(t + 0.2 + i * 0.07, 0.05, 1800, 500, 0.12); note([523.3, 659.3, 784, 1046.5][i], t + 0.21 + i * 0.07, 0.32, 0.2) } }),
     // réponse terminée : accord chaud arpégé (ré – fa# – la – ré), doux et posé
     reponse: () => jouer(t => { [587.3, 740, 880, 1174.7].forEach((f, i) => note(f, t + i * 0.055, 1.1 - i * 0.12, 0.2 - i * 0.03)) }),
     // début de réponse : une seule goutte très légère

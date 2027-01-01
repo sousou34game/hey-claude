@@ -100,6 +100,8 @@ button { border: 0; background: none; cursor: pointer }
 .plein .suite { display: none }
 .derriere { display: flex; align-items: center; gap: 9px; margin-top: 14px; font-size: 14.5px; color: var(--doux) }
 .derriere time { font-variant-numeric: tabular-nums; white-space: nowrap } .derriere > :not(span) { flex: none }
+.en-direct .venir { margin-left: 10px; color: var(--encre); font-weight: 600; white-space: nowrap }
+.en-direct .venir:hover { text-decoration: underline; text-underline-offset: 3px }
 .derriere .lien { margin-left: 8px; color: var(--encre) }
 
 /* ───── l'écran du direct : une image, une commande, du code qui s'écrit ───── */
@@ -109,6 +111,28 @@ button { border: 0; background: none; cursor: pointer }
 .ecran::before { content: ""; position: absolute; z-index: -1; inset: 4% 1% -3%; border-radius: 30px; background: linear-gradient(100deg, var(--rose), #fff 48%, var(--cyan)); filter: blur(22px); opacity: 0; transition: opacity .5s }
 .ecran.vif::before { opacity: .8; animation: respire 2.8s ease-in-out infinite alternate }
 @keyframes respire { from { opacity: .35 } to { opacity: .95 } }
+/* ───── la vue cinéma : un décor de papier, le soleil au travail, une phrase ───── */
+.scene { position: absolute; inset: 0; border-radius: 16px; overflow: hidden; container-type: inline-size; box-shadow: 0 0 0 1px rgba(20, 21, 26, .07); background: radial-gradient(62% 90% at 2% 0%, #FFCFDD, transparent 74%), radial-gradient(62% 95% at 100% 6%, #C2EEF6, transparent 76%), linear-gradient(#FBF6F9 20%, #F8F4F8 60%, #FFFFFF 92%) }
+.scene[hidden] { display: none }
+.scene canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+.dit { position: absolute; left: 4.6cqi; right: 4.6cqi; bottom: 3.9cqi; pointer-events: none }
+.dit .titre { font-size: clamp(20px, 4.5cqi, 46px); font-weight: 690; line-height: 1.1; letter-spacing: -.036em; color: var(--encre); max-width: 17ch; text-wrap: balance }
+.dit .titre span { display: inline-block; overflow: hidden; vertical-align: top; padding: .04em .05em .14em 0; margin: -.04em -.05em -.14em 0 }
+.dit .titre b { display: inline-block; font-weight: inherit; animation: monte .62s calc(var(--i) * 48ms) cubic-bezier(.2, .8, .2, 1) backwards }
+@keyframes monte { from { transform: translateY(112%) rotate(5deg) } }
+.dit .fait { display: flex; align-items: baseline; gap: .7em; margin-top: 1.1cqi; font-size: clamp(13.5px, 1.95cqi, 19px); font-weight: 500; line-height: 1.35; color: #3C414E }
+.dit .fait:empty { display: none } .dit .fait time { color: var(--doux); font-variant-numeric: tabular-nums }
+.scene.sans-3d { background: radial-gradient(40% 60% at 68% 42%, rgba(238, 106, 60, .5), transparent 70%), radial-gradient(60% 85% at 4% 0%, #FFDCE6, transparent 72%), radial-gradient(60% 90% at 100% 8%, #D3F4F9, transparent 74%), #fff } .scene.sans-3d canvas { display: none }
+.plein #vue .scene { border-radius: 22px; box-shadow: var(--ombre) }
+/* le chemin : toute la demande en une bande */
+#chemin { position: relative; margin: 0 } #chemin[hidden] { display: none }
+#chemin .scene { position: relative; inset: auto; height: 212px; border-radius: 22px; box-shadow: var(--ombre) } #chemin .dit { display: none }
+#chemin figcaption { position: absolute; left: 22px; top: 15px; right: 22px; display: flex; align-items: baseline; gap: 12px; font-size: 14.5px; color: #3C414E; pointer-events: none } #chemin figcaption b { font-size: 17px; font-weight: 680; letter-spacing: -.02em; color: var(--encre) }
+.noms[hidden] { display: none } .noms button { position: absolute; left: 0; top: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13.5px; line-height: 1.25; letter-spacing: -.01em; color: #5A6070; text-align: center; text-wrap: balance; cursor: pointer }
+.noms button[hidden] { display: none } .noms button:disabled { cursor: default } .noms span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.noms .ici { color: var(--encre); font-weight: 660 } .noms .fait { color: #3C414E } .noms button:not(:disabled):hover span { text-decoration: underline; text-underline-offset: 3px }
+.ligne.clair { grid-template-columns: 30px minmax(0, 1fr) auto; font-size: 15px; padding: 5px 10px 6px } .ligne.clair u { display: block; width: 8px; height: 8px; margin: auto; border-radius: 50%; background: #C6CDD9 } .ligne.clair u.mal { background: var(--rose) } .ligne.clair.vit u { background: var(--soleil) }
+
 /* une sortie de trois lignes n’ouvre pas un grand écran vide : il s’agrandit une fois, quand il y a de quoi le remplir */
 .texte-vu:not(.grand) { aspect-ratio: auto; height: 158px }
 .petit .texte-vu.grand { aspect-ratio: auto; height: 264px } .cotes .texte-vu.grand { aspect-ratio: auto; height: clamp(230px, 56cqi, 420px) }
@@ -245,6 +269,7 @@ kbd.bas { background: var(--encre); color: #fff; transform: translateY(1px) }
 .sous-etapes li { padding: 2px 0 }
 .gestes, .gestes ul { list-style: none; font-weight: 400; font-size: 14px; color: var(--doux); letter-spacing: 0 }
 ul.gestes { margin-top: 4px }
+.techniques summary { padding: 4px 0 } .techniques .fichiers { margin-top: 7px }
 .gestes li { padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .en-cours ul.gestes li:last-child { color: var(--encre); font-weight: 500 }
 .fil-etapes summary { list-style: none; cursor: pointer; display: flex; gap: 16px; justify-content: space-between }
@@ -311,7 +336,66 @@ ul.gestes { margin-top: 4px }
 .piece span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .piece button { width: 26px; height: 26px; border-radius: 50%; font-size: 17px; line-height: 1; color: var(--doux) }
 .piece button:hover { background: #E2E5EB; color: var(--encre) }
-.survol #socle { box-shadow: 0 0 0 3px var(--soleil), var(--ombre) }
+.piece.part { pointer-events: none }
+
+/* ───── les fichiers que tu donnes : des feuilles posées un peu de travers, comme des autocollants ───── */
+.tuile { --c: var(--doux); display: grid; place-items: end center; flex: none; position: relative; width: .8em; height: 1em; font-size: 44px; font-style: normal; border-radius: .09em .28em .09em .09em; background: linear-gradient(225deg, transparent .19em, #fff .2em); filter: drop-shadow(0 1px 1px rgba(20, 25, 45, .16)) drop-shadow(0 3px 5px rgba(20, 25, 45, .14)) }
+.tuile::before { content: ""; position: absolute; right: 0; top: 0; width: .27em; height: .27em; border-radius: 0 0 0 .08em; background: linear-gradient(45deg, #D5DAE4 50%, transparent 51%) }
+.tuile::after { content: ""; position: absolute; left: .14em; top: .3em; width: .34em; height: .2em; background: linear-gradient(var(--trait) 30%, transparent 30% 70%, var(--trait) 70%) }
+.tuile b { font: 700 .235em/1 Inter, sans-serif; letter-spacing: -.01em; text-transform: uppercase; color: var(--c); padding-bottom: .62em }
+.tuile.rouge { --c: #C93A26 } .tuile.vert { --c: #1E7F4E } .tuile.bleu { --c: #2C5FC4 } .tuile.ocre { --c: #94660B } .tuile.rose { --c: #C23A66 }
+.tuile.photo, .tuile.icone { width: 1em; background: none; border-radius: .2em }
+.tuile.photo::before, .tuile.photo::after, .tuile.icone::before, .tuile.icone::after { content: none }
+.tuile img { width: 1em; height: 1em; display: block }
+.tuile.photo img { object-fit: cover; border-radius: .2em; border: .055em solid #fff; background: #fff }
+.tuile.icone img { object-fit: contain }
+
+.jointe { position: relative; height: 62px; max-width: 286px; gap: 12px; padding: 0 6px 0 12px; border-radius: 18px; isolation: isolate }
+.jointe .tuile { transform: rotate(-4deg); transition: transform .3s var(--sortie) }
+.jointe:hover .tuile { transform: rotate(0) scale(1.07) }
+.jointe p { min-width: 0; line-height: 1.32 }
+.jointe p b, .jointe p small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.jointe p b { font-weight: 620; font-size: 14px }
+.jointe p small { font-size: 12.5px; font-weight: 400; color: var(--doux) }
+.jointe > button { flex: none; margin-left: -4px }
+/* le reflet qui passe une fois quand ça vient de coller */
+.jointe::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; background: linear-gradient(105deg, transparent 32%, rgba(255, 157, 184, .42) 43%, rgba(255, 255, 255, .8) 50%, rgba(143, 230, 242, .48) 57%, transparent 68%) 0 0 / 300% 100% }
+.jointe.brille::after { animation: reflet .62s var(--delai, 0ms) ease-out }
+@keyframes reflet { 0% { opacity: 1; background-position: 100% 0 } 75% { opacity: 1 } 100% { opacity: 0; background-position: 0 0 } }
+.beaucoup .jointe { padding: 0 9px; min-width: 62px; justify-content: center }
+.beaucoup .jointe p { display: none }
+.beaucoup .jointe > button { position: absolute; right: -4px; top: -4px; width: 22px; height: 22px; font-size: 14px; background: var(--encre); color: #fff; opacity: 0 }
+.beaucoup .jointe:hover > button, .beaucoup .jointe > button:focus-visible { opacity: 1 }
+
+#poche { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .32s var(--sortie), visibility 0s .32s }
+#poche > div { position: relative; overflow: hidden; min-height: 0; display: flex; align-items: center; gap: 30px; padding: 0 30px; isolation: isolate }
+#poche > div::before { content: ""; position: absolute; z-index: -1; inset: -30% -10%; opacity: 0; background: radial-gradient(36% 70% at calc(26% + var(--vers, 0) * 14%) 62%, var(--rose), transparent 72%), radial-gradient(40% 70% at calc(70% + var(--vers, 0) * 14%) 66%, var(--cyan), transparent 72%); filter: blur(24px); mask: linear-gradient(#000 52%, transparent 80%); transition: opacity .3s }
+.eventail, #poche p { margin-bottom: 6px }
+.survol #poche { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows .32s var(--sortie) }
+.survol #poche > div::before { opacity: .62 }
+#poche.net, #poche.net > div::before { transition: none }
+.eventail { position: relative; flex: none; width: 176px; height: 128px; transform: translateX(calc(var(--vers, 0) * 9px)); transition: transform .25s var(--sortie) }
+.eventail:empty { display: none }
+.eventail span { position: absolute; left: 50%; top: 50%; transform: translate(-50%, 60%) scale(.7); opacity: 0; transition: transform .42s var(--sortie), opacity .2s }
+.survol .eventail span { opacity: 1; transform: translate(calc(-50% + var(--i) * 48px), calc(-50% + var(--i) * var(--i) * 7px)) rotate(calc(var(--a) + var(--vers, 0) * 5deg)); transition-delay: calc(var(--i) * 45ms + 50ms) }
+.eventail .tuile { font-size: 78px }
+.eventail em { position: absolute; right: -4px; bottom: 16px; font: 700 13px/26px Inter; padding: 0 9px; border-radius: 13px; background: var(--encre); color: #fff }
+#poche p { min-width: 0 }
+#poche p b { display: block; font-size: 24px; font-weight: 700; letter-spacing: -.028em; line-height: 1.2 }
+#poche p span { display: block; margin-top: 3px; color: #454A58; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+@container socle (max-width: 520px) { .eventail { width: 130px } #poche > div { gap: 16px; padding: 0 16px } #poche p b { font-size: 19px } }
+
+/* dans ta bulle */
+.joints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 5px 0 9px; font-size: 13.5px; font-weight: 500 }
+.joints button { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 260px; text-align: left }
+.joints .tuile { font-size: 38px; transform: rotate(-4deg); transition: transform .25s var(--sortie) }
+.joints button:hover .tuile { transform: rotate(0) scale(1.08) }
+.joints span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.joints.tas { gap: 0 }
+.joints.tas button + button { margin-left: -9px }
+.joints.tas button:nth-child(even) .tuile { transform: rotate(5deg) }
+.joints.tas > span { margin-left: 13px }
+.joints :focus-visible { outline-color: #fff }
 #pied { position: relative; z-index: 1; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .4s .4s var(--sortie), opacity .25s .5s }
 .ouvert #pied { grid-template-rows: 1fr; opacity: 1 }
 #pied > div { overflow: hidden; min-height: 0; display: flex; gap: 22px; padding: 0 24px }
@@ -367,8 +451,8 @@ ul.gestes { margin-top: 4px }
 input[type=range] { appearance: none; width: 100%; height: 22px; background: none; cursor: pointer }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #C9CED9 }
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%; background: var(--encre) }
-#liste-voix { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 0 0 16px }
-.une-voix { text-align: left; border-radius: 16px; padding: 11px 15px 12px; box-shadow: inset 0 0 0 1.5px var(--trait); transition: box-shadow .15s }
+#liste-voix { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; padding: 0 0 16px }
+.une-voix { text-align: left; border-radius: 16px; padding: 11px 11px 12px 13px; box-shadow: inset 0 0 0 1.5px var(--trait); transition: box-shadow .15s }
 .une-voix:hover { box-shadow: inset 0 0 0 1.5px #A9B0BE }
 .une-voix.choisie { box-shadow: inset 0 0 0 2px var(--encre) }
 .une-voix b { display: block; font-weight: 620; font-size: 15px }
@@ -464,7 +548,7 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 #vue .panneau { font-size: 13.5px }
 #vue .panneau header { padding: 17px 24px 10px; font-size: 15px } #vue .haut-p { padding: 0 24px 12px } #vue .flot { padding: 12px 24px 18px } #vue .flot > .l { margin: 0 -24px; padding-left: 24px; padding-right: 24px }
 #vue .calme, #vue .reflexion, #vue .panneau .texte { font-size: 16px } #vue .recherche.mots { font-size: 36px }
-#vue figcaption { font-size: 14px; color: #3C414E; padding: 11px 4px 0 }
+#vue figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 14px; color: #3C414E; padding: 9px 4px 0 } #vue figcaption[hidden] { display: none } #vue figcaption .lien { padding: 2px 0 }
 .bobine { display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px }
 .bobine button { flex: none; width: 104px; aspect-ratio: 16 / 9; border-radius: 11px; overflow: hidden; opacity: .72; transition: opacity .15s }
 .bobine button:hover { opacity: 1 }
@@ -579,3 +663,15 @@ body:has(#ecoute.mots-la) #reprendre { opacity: 0 }
 #relais { display: flex; flex: 0 0 100%; min-width: 0; align-items: center; padding: 10px 12px 0; gap: 12px; color: var(--doux); font-size: 13px }
 #relais span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 #relais button { color: var(--soleil-texte); font-weight: 600 }
+
+/* ───── projets ───── */
+.projets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px }
+.puce { font-size: 13px; font-weight: 500; color: var(--doux); padding: 5px 11px; border-radius: 999px; border: 1px solid currentColor; background: transparent; white-space: nowrap; transition: color .15s, background .15s }
+.puce:hover, .puce:focus-visible { color: var(--encre); outline: 0 }
+.puce.fort { color: var(--encre); background: var(--puits) }
+#retenu { margin: 0 0 14px; padding: 12px 16px; border-radius: 16px; background: var(--puits) }
+#retenu h3 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--doux) }
+#retenu ul { margin: 0; padding: 0; list-style: none; max-height: 132px; overflow-y: auto; font-size: 14.5px; line-height: 1.45; user-select: text }
+#retenu li + li { margin-top: 5px }
+.du-projet { color: var(--encre); font-weight: 500 }
+.du-projet::after { content: " · "; color: var(--doux); font-weight: 400 }

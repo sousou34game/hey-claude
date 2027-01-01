@@ -98,7 +98,7 @@ function recevoir(m) {
       w.sortie = m.t; w.erreur = !!m.erreur; w.patch = m.patch; w.fin = Date.now(); w.pret = true
       if (cours && w.genre !== 'ecran' && !w.sous) montrer(w, t); break
     }
-    case 'derriere': F.derriere = m.l; for (const x of m.l) { const y = chercherTravail(x.id); if (y && !y.fin) { y.derriere = true; x.t = titreDe(y) } } break
+    case 'derriere': F.derriere = m.l; for (const x of m.l) { const y = chercherTravail(x.id); if (y && !y.fin) { y.derriere = true; x.t = dire(y) } } break
     case 'derriere-fini': if (w) { w.fin = Date.now(); w.derriere = false; w.erreur = !!m.rate } F.derriere = F.derriere.filter(x => x.id !== m.id); break
     // un geste de Mini, avec ses mots : « Je clique sur « Valider » »
     case 'geste': {
@@ -107,7 +107,7 @@ function recevoir(m) {
       if (w && (w.gestes ??= [])[w.gestes.length - 1]?.t !== m.t) w.gestes.push({ t: m.t, rang: ++ordre }); break
     }
     case 'image': {
-      const c = { src: m.src, fichier: m.fichier, direct: !!m.direct, rang: ++ordre, w }
+      const c = { src: m.src, fichier: m.fichier, direct: !!m.direct, rang: ++ordre, w, etape: t.plan.length ? iciPlan(t) : -1 }
       t.captures.push(c); if (w) w.images.push(c); if (cours) montrer(c, t)
       // un long travail à l'écran : on garde les moments, pas chaque image du film
       if (t.captures.length > 60) { const v = t.captures.splice(Math.max(0, t.captures.findIndex(x => x.direct && x !== vueChoisie)), 1)[0]; if (v.w) v.w.images = v.w.images.filter(x => x !== v) }
@@ -116,6 +116,7 @@ function recevoir(m) {
     case 'fichier': if (!t.fichiers.some(f => f.chemin.toLowerCase() === m.chemin.toLowerCase())) t.fichiers.push({ chemin: m.chemin, cree: !!m.cree }); break
     case 'plan': t.plan = m.l.map((x, i) => ({ t: x, fait: !!(t.plan[i] && t.plan[i].t === x && t.plan[i].fait) })); t.segs.forEach(s => { s.p = 0 }); break
     case 'coche': if (t.plan[m.n - 1]) { t.plan[m.n - 1].fait = true; const s = seg(t); if (s) s.clos = true } break
+    case 'projet': t.projet = m.nom || ''; break                            // Claude a rangé la conversation
     case 'file': if (cours && !t.ajouts.includes(m.t)) t.ajouts.push(m.t); break           // ajouté depuis le téléphone
     case 'statut': F.statut = m.t; break
     case 'relance': F.statut = 'Je m’étais bloqué, je reprends'; for (const x of t.travaux) if (!x.fin && !x.derriere) { x.fin = Date.now(); x.coupe = true } break
@@ -142,7 +143,7 @@ function finir(t, arrete, echap) {
 }
 function enregistrer(t, remplace) {
   const l = etapes(t).map(x => ({ t: nomEtape(x), d: x.actions, g: x.gestes, s: Math.round((x.fin - x.debut) / 1000), p: x.p }))
-  return B.memoriser({ conv: F.id, modele: t.modele, remplace, films: filmsVus(t).slice(-12).map(f => ({ f: f.fichier, m: f.moments })), q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
+  return B.memoriser({ conv: F.id, modele: t.modele, remplace, films: filmsVus(t).slice(-12).map(f => ({ f: f.fichier, m: f.moments, k: f.etape })), q: [t.q, ...t.ajouts].join('\n+ '), r: texteTour(t).replace(/\[\[[^\]]*\]\]\n?/g, ''), fin: reponse(t), attend: !!question(t), etapes: l, duree: Math.round(t.duree), plan: t.plan, joints: t.joints || [], captures: t.captures.map(c => c.fichier).slice(-30), fichiers: t.fichiers, travaux: faits(t).slice(-60).map(garder) })
 }
 function mettreOccupe(v) {
   occupe = v
@@ -181,7 +182,7 @@ const majEnvoyer = () => avec(active, () => {
     info.querySelector('span').textContent = texte
     info.title = texte
   }
-  const stop = occupe && !saisie.value.trim() && !(relais && fichiers.length); envoyerBtn.classList.toggle('arret', stop)
+  const stop = occupe && !plein; envoyerBtn.classList.toggle('arret', stop)
   envoyerBtn.textContent = relais && plein ? 'À suivre' : occupe ? (stop ? 'Arrêter' : 'Ajouter') : plein ? 'Envoyer' : parle ? 'Couper la voix' : 'Parler'
   const t = courant()
   saisie.placeholder = corps.dataset.vue === 'conversations' ? 'Cherche une conversation' : occupe ? 'Ajoute une précision' : t && question(t) ? 'Réponds à Claude' : t ? 'Demande autre chose' : 'Demande à Claude'
@@ -207,18 +208,19 @@ function envoyer() {
     montrerVue(null); majEnvoyer(); return
   }
   // Claude travaille et tu as écrit quelque chose : ça s'ajoute à son travail, rien n'est coupé
-  if (occupe && ecrit) {
-    courant().ajouts.push(ecrit); SONS.envoyer(); noterDemande(ecrit); saisie.value = ''
-    B.demander({ conv: F.id, profil: profilModele, question: ecrit, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
+  const regarde = fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : ''
+  if (occupe && (ecrit || regarde)) {
+    const c = courant(), q = ecrit || regarde; c.ajouts.push(q); c.joints = [...(c.joints || []), ...fichiers]; SONS.envoyer(); noterDemande(q); saisie.value = ''
+    B.demander({ conv: F.id, profil: profilModele, question: q, contexte: blocContexte(), fichiers: [...fichiers] }); viderPieces(); fenetreActive = null
     dessiner(); return
   }
   if (occupe) return toutArreter()
-  const t = ecrit || (fichiers.length ? 'Regarde ' + (fichiers.length > 1 ? 'ces fichiers.' : 'ce fichier.') : '')
+  const t = ecrit || regarde
   if (!t) { if (VOIX.enCours()) return toutArreter(); window.dispatchEvent(new Event('parler')); return }
   VOIX.stop(); montrerVue(null)
   const envoi = { conv: F.id, profil: profilModele, modele: choixModele.value, question: t, contexte: blocContexte(), fichiers: [...fichiers] }
   F.profilTravail = profilModele
-  nouveauTour(t, { profil: profilModele, envoi }); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
+  nouveauTour(t, { profil: profilModele, envoi, joints: envoi.fichiers }); mettreOccupe(true); SONS.envoyer(); noterDemande(t)
   saisie.value = ''
   B.demander(envoi); viderPieces(); fenetreActive = null
   redessinerTout(); majEnvoyer()
@@ -234,7 +236,7 @@ async function envoyerSuite(w) {
   w.suivant = null
   avec(w, () => {
     w.profilTravail = d.profil
-    nouveauTour(d.question, { profil: d.profil, envoi: d }); mettreOccupe(true); noterDemande(d.question)
+    nouveauTour(d.question, { profil: d.profil, envoi: d, joints: d.fichiers }); mettreOccupe(true); noterDemande(d.question)
     B.demander(d)
   })
   redessinerTout(); majEnvoyer()
@@ -249,7 +251,7 @@ function noterDemande(t) { B.demande(t); demandes = [t, ...demandes.filter(x => 
 B.historique().then(h => { if (h && !versionProfil) demandes = h.demandes || [] })
 saisie.addEventListener('input', () => { rappel = -1; majEnvoyer(); if (corps.dataset.vue === 'conversations') listeConversations() })
 saisie.addEventListener('keydown', e => {
-  if (e.key === 'Backspace' && !saisie.value && fichiers.length) { $('#pieces .piece:last-child button').click(); return }
+  if (e.key === 'Backspace' && !saisie.value && fichiers.length) { [...document.querySelectorAll('#pieces .piece:not(.part) button')].at(-1)?.click(); return }
   if (corps.dataset.vue === 'conversations') { if (e.key === 'ArrowDown') { const p = $('#liste-conv .conv'); if (p) { e.preventDefault(); p.focus() } } return }
   if (e.key === 'ArrowUp' && (rappel >= 0 || !saisie.value)) {
     e.preventDefault(); if (rappel < 0) brouillon = saisie.value
@@ -268,15 +270,17 @@ function piece(texte, titre, retirer) {
   $('#pieces').append(e); majEnvoyer(); return e
 }
 function ajouterFichier(chemin) {
-  if (!chemin || fichiers.includes(chemin)) return
-  fichiers.push(chemin); piece(chemin.split(/[\\/]/).pop(), chemin, () => { fichiers = fichiers.filter(f => f !== chemin) })
+  if (!chemin || fichiers.includes(chemin)) return null
+  fichiers.push(chemin)
+  const e = carteJointe(chemin, () => { fichiers = fichiers.filter(f => f !== chemin) })
+  $('#pieces').append(e); rangerPieces(); majEnvoyer(); return e
 }
-function viderPieces() { fichiers = []; selection = null; $('#pieces').textContent = ''; majEnvoyer() }
+function viderPieces() { fichiers = []; selection = null; $('#pieces').textContent = ''; rangerPieces(); majEnvoyer() }
 B.sur('contexte', c => {
   fenetreActive = c.titre || c.programme ? { titre: c.titre, programme: c.programme } : null
   $('#pieces .selection')?.remove(); selection = null
   if (c.texte) { selection = c; piece('Texte sélectionné dans ' + nomAppli(c.programme), c.texte.slice(0, 600), () => { selection = null }).classList.add('selection') }
-  for (const f of c.fichiers || []) ajouterFichier(f)
+  if (c.fichiers && c.fichiers.length) recevoirFichiers(c.fichiers)
 })
 function blocContexte() {
   const l = []
@@ -284,13 +288,6 @@ function blocContexte() {
   if (selection) l.push(`Texte qu'il avait sélectionné dans ${nomAppli(selection.programme)} (« ça », « ce texte », « ce mail »… désignent sans doute ceci) :\n<<<\n${selection.texte}\n>>>`)
   return l.length ? `[Contexte automatique de Hey Claude, à utiliser seulement si la demande s'y rapporte]\n${l.join('\n')}` : ''
 }
-// Ctrl+V d'une image : elle devient une pièce jointe (les fichiers glissés passent par pont.js)
-saisie.addEventListener('paste', async e => {
-  const images = [...(e.clipboardData?.items || [])].filter(i => i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean)
-  if (!images.length) return
-  e.preventDefault()
-  for (const f of images) ajouterFichier(await B.collerImage(new Uint8Array(await f.arrayBuffer())))
-})
 
 // ───────────────── conversations ─────────────────
 let histo = { conversations: [] }
@@ -300,9 +297,34 @@ function jourDe(t) {
   return d >= auj ? 'Aujourd’hui' : j <= 1 ? 'Hier' : j <= 6 ? 'Cette semaine' : 'Plus ancien'
 }
 const heure = t => { const d = new Date(t), j = jourDe(t), h = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); return j === 'Aujourd’hui' || j === 'Hier' ? h : j === 'Cette semaine' ? d.toLocaleDateString('fr-FR', { weekday: 'long' }) : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }) }
+// ───────────────── projets : Claude y range les conversations tout seul, ici on ne fait que regarder ─────────────────
+let projetVu = null                                                        // identifiant du projet affiché ; null : toutes les conversations
+let enProjets = false                                                      // ouvert par le bouton « Projets » : les projets d'abord
+const projetDe = id => (histo.projets || []).find(p => p.id === id)
+function rendreProjets() {
+  const compte = id => histo.conversations.filter(c => c.projet === id)
+  const l = (histo.projets || []).filter(p => compte(p.id).length).sort((a, b) => Math.max(...compte(b.id).map(c => c.maj)) - Math.max(...compte(a.id).map(c => c.maj)))
+  if (!l.some(p => p.id === projetVu)) projetVu = null
+  const puce = (nom, id) => {
+    const b = el('<button type="button" class="puce"></button>'); b.textContent = nom
+    b.classList.toggle('fort', projetVu === id); b.setAttribute('aria-pressed', String(projetVu === id))
+    b.onclick = () => { projetVu = projetVu === id ? null : id; listeConversations() }
+    return b
+  }
+  $('#projets').hidden = !l.length
+  $('#projets').replaceChildren(puce(enProjets ? 'Tous les projets' : 'Toutes', null), ...l.map(p => puce(p.nom, p.id)))
+  // ce que Claude garde en tête, le plus récent d'abord
+  const notes = (projetDe(projetVu)?.notes || '').split('\n').filter(Boolean).reverse()
+  $('#retenu').hidden = !notes.length
+  $('#retenu ul').replaceChildren(...notes.map(n => { const li = document.createElement('li'); li.textContent = n; return li }))
+  $('#retenu ul').scrollTop = 0
+}
 function listeConversations() {
   const f = saisie.value.trim().toLowerCase(), boite = $('#liste-conv'); boite.textContent = ''
-  const l = histo.conversations.filter(c => !f || (c.titre + ' ' + (c.texte || '') + ' ' + (c.fin || '')).toLowerCase().includes(f))
+  rendreProjets()
+  $('#titre-conv').textContent = enProjets ? 'Projets' : 'Conversations'
+  if (enProjets && !projetVu && !f) { listeProjets(boite); return }
+  const l = histo.conversations.filter(c => (!projetVu || c.projet === projetVu) && (!f || [c.titre, c.texte, c.fin, projetDe(c.projet)?.nom].join(' ').toLowerCase().includes(f)))
   $('#conv-aide').textContent = corps.classList.contains('voix') ? 'Dis « ouvre la 2 »' : l.length > 6 && !f ? 'Écris dans la barre pour chercher' : ''
   if (!l.length) { boite.append(el(`<p class="rien">${f ? 'Aucune conversation avec ces mots.' : 'Tes conversations apparaîtront ici dès ta première demande.'}</p>`)); return }
   let jour = ''
@@ -311,10 +333,26 @@ function listeConversations() {
     boite.append(ligneConversation(c, i))
   })
 }
+// un projet par ligne : son nom et la dernière chose que Claude en a retenue
+function listeProjets(boite) {
+  $('#projets').hidden = true; $('#conv-aide').textContent = corps.classList.contains('voix') ? 'Dis « ouvre la 2 »' : ''
+  const l = (histo.projets || []).map(p => ({ p, c: histo.conversations.filter(c => c.projet === p.id) }))
+    .filter(x => x.c.length || x.p.notes).map(x => ({ ...x, maj: Math.max(0, ...x.c.map(c => c.maj)) })).sort((a, b) => b.maj - a.maj)
+  if (!l.length) { boite.append(el('<p class="rien">Aucun projet pour l’instant. Claude en crée un tout seul quand tu parles d’un travail qui dure.</p>')); return }
+  l.forEach(({ p, c, maj }, i) => {
+    const b = el(`<button type="button" class="conv"><span class="no">${i + 1}</span><b class="mots"></b><time></time><small></small></button>`)
+    const n = c.length, combien = `${n} conversation${n > 1 ? 's' : ''}`, note = (p.notes || '').split('\n').filter(Boolean).pop()
+    b.querySelector('b').textContent = p.nom; b.querySelector('time').textContent = maj ? heure(maj) : ''
+    b.querySelector('small').textContent = note ? `${combien} · ${note}` : combien
+    b.onclick = () => { projetVu = p.id; listeConversations(); saisie.focus() }
+    boite.append(b)
+  })
+}
 function ligneConversation(c, i) {
     const b = el(`<button type="button" class="conv"><span class="no">${i + 1}</span><b class="mots"></b><time></time><small></small>${c.fenetre && fenetreDe(c.fenetre) ? '<span class="reponds ouverte">ouverte</span>' : c.attend ? '<span class="reponds">attend ta réponse</span>' : ''}</button>`)
     b.querySelector('b').textContent = c.titre; b.querySelector('time').textContent = heure(c.maj)
     b.querySelector('small').textContent = c.fin || `${c.n} demande${c.n > 1 ? 's' : ''}`
+    const p = projetDe(c.projet); if (p && p.id !== projetVu) { const s = el('<span class="du-projet"></span>'); s.textContent = p.nom; b.querySelector('small').prepend(s) }
     b.onclick = e => ouvrirConversation(c.cle, e.ctrlKey)
     b.onauxclick = e => { if (e.button === 1) ouvrirConversation(c.cle, true) }
     return b
@@ -349,8 +387,8 @@ async function ouvrirConversation(cle, cote) {
       segs.push({ t: e.fin || (segs.length ? String(e.r).split(/\n\n/).slice(segs.length).join('\n\n') || e.r : e.r) || '', actions: [], debut: 0, fin: 0, p: -1 })
       const captures = (e.captures || []).map(x => ({ ...x, rang: ++ordre })), travaux = (e.travaux || []).map(g => reprendre(g, captures))
       for (const w of travaux) for (const x of w.images) { x.w = w; x.rang = ++ordre }
-      const t = nouveauTour(q, { ajouts, segs, modele: e.modele, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
-      for (const m of e.films || []) { const f = unFilm(t, m); terminer(f, m); f.moments = m.moments || []; t.films.push(f) }
+      const t = nouveauTour(q, { ajouts, segs, joints: e.joints || [], modele: e.modele, plan: e.plan || [], fichiers: e.fichiers || [], captures, travaux, duree: e.duree || 0, etat: 'fini' })
+      for (const m of e.films || []) { const f = unFilm(t, m); terminer(f, m); f.moments = m.moments || []; f.etape = m.etape ?? -1; t.films.push(f) }
     }
   })
   saisie.value = ''; montrerVue(null); redessinerTout(); majEnvoyer(); saisie.focus()
@@ -371,7 +409,7 @@ async function montrerVue(v) {
   $('#conversations').hidden = v !== 'conversations'; $('#reglages').hidden = v !== 'reglages'; $('#comptes').hidden = v !== 'comptes'
   for (const b of document.querySelectorAll('.raccourci-compte')) { b.classList.toggle('fort', v === 'comptes'); b.setAttribute('aria-expanded', String(v === 'comptes')) }
   if (v === 'comptes') { $('#comptes').scrollTop = 0; lireComptes() }
-  for (const b of document.querySelectorAll('[data-action=conversations], [data-action=reglages]')) b.classList.toggle('fort', b.dataset.action === v)
+  marquerVue(v)
   if (v === 'reglages') { lireComptes(); peindreReglages(await B.config()) }
   if (v === 'conversations') {
     const generation = versionProfil, h = await B.historique()
@@ -381,6 +419,18 @@ async function montrerVue(v) {
   if (fenetres.length > 1) dessinerSuivi()                                // côte à côte : la vue prend la place, puis la rend
   if (!v) requestAnimationFrame(() => suivreBas(true))
   if (v === 'comptes') $('#titre-comptes').focus(); else saisie.focus()
+}
+
+// « Conversations » et « Projets » ouvrent la même vue ; recliquer le même bouton la ferme
+function voirConversations(projets) {
+  const ouverte = corps.dataset.vue === 'conversations'
+  if (ouverte && enProjets === projets && !(projets && projetVu)) return montrerVue(null)
+  enProjets = projets; projetVu = null
+  if (!ouverte) return montrerVue('conversations')
+  marquerVue('conversations'); listeConversations(); saisie.focus()
+}
+function marquerVue(v) {
+  for (const b of document.querySelectorAll('[data-action=conversations], [data-action=projets], [data-action=reglages]')) b.classList.toggle('fort', b.dataset.action === (v === 'conversations' && enProjets ? 'projets' : v))
 }
 
 // ───────────────── petit mode / plein écran ─────────────────
@@ -406,8 +456,8 @@ function changerTaille(p = !plein()) { localStorage.mode = p ? 'plein' : 'petit'
 
 let restants = '', restantsLong = ''
 const ACTIONS = {
-  conversations: () => montrerVue('conversations'), reglages: () => montrerVue('reglages'), 'fermer-vue': () => montrerVue(null),
-  nouvelle: () => nouvelleConversation(), cote: ouvrirACote, ensemble: coteACote, direct: revenirDirect, taille: () => changerTaille(),
+  conversations: () => voirConversations(false), projets: () => voirConversations(true), reglages: () => montrerVue('reglages'), 'fermer-vue': () => montrerVue(null),
+  nouvelle: () => nouvelleConversation(), cote: ouvrirACote, ensemble: coteACote, direct: revenirDirect, coulisses: () => { coulisses = !coulisses; localStorage.coulisses = coulisses ? '1' : '0'; dessinerSuivi() }, taille: () => changerTaille(),
   comptes: () => {
     const carte = $('#connexion')
     if (!carte.classList.contains('cachee')) {
@@ -598,6 +648,7 @@ function peindreReglages(c) {
   lier('#r-icone', !!c.icone, v => { regler('icone', v); $('#reglage-opacite').hidden = !v }); $('#reglage-opacite').hidden = !c.icone
   lier('#r-taches', c.taches !== false, v => regler('taches', v))
   lier('#r-filmer', c.filmer !== false, v => regler('filmer', v))
+  lier('#r-bureau', c.bureauApart === true, v => regler('bureauApart', v))
   const o = $('#r-opacite'); o.value = c.iconeOpacite || 10; $('#reglage-opacite output').textContent = o.value + ' %'
   o.oninput = () => { $('#reglage-opacite output').textContent = o.value + ' %'; regler('iconeOpacite', Number(o.value)) }
 }

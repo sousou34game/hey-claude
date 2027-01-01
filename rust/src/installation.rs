@@ -128,6 +128,7 @@ pub fn profil_pret() {
     CONNECTE.store(true, Ordering::SeqCst);
     poser_etat(json!({ "etat": "ok" }));
     crate::moteur::demarrer_moteur();
+    crate::moteur::trier_anciennes();
 }
 
 fn pret(c: &Path) {

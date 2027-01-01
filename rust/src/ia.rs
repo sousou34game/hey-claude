@@ -271,6 +271,20 @@ fn travailler(id: &str, texte: &str, modele: &str, effort: &str, tx: &std::sync:
     })
 }
 
+/// Une question de Hey Claude lui-même : la réponse entière, d'un coup.
+pub fn une_reponse(modele: &str, effort: &str, texte: &str) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    EN_COURS.fetch_add(1, Ordering::SeqCst);
+    let r = travailler(&format!("hey{}", maintenant_ms()), texte, modele, effort, &tx);
+    EN_COURS.fetch_sub(1, Ordering::SeqCst);
+    drop(tx);
+    let r = r?;
+    if let Some(e) = r["erreur"].as_str() {
+        return Err(e.into());
+    }
+    Ok(rx.iter().filter_map(|v| v["t"].as_str().map(String::from)).collect())
+}
+
 pub fn annuler(id: &str) {
     if let Some(pid) = PIDS.lock().unwrap().get(id).copied() {
         ANNULEES.lock().unwrap().insert(id.into());

@@ -16,6 +16,7 @@
   <header id="haut">
     <nav>
       <button type="button" class="lien" data-action="conversations">Conversations</button>
+      <button type="button" class="lien" data-action="projets">Projets</button>
       <button type="button" class="lien" data-action="nouvelle">Nouvelle conversation</button>
       <button type="button" class="lien" data-action="cote" title="Ctrl + T" hidden>Ouvrir à côté</button>
       <button type="button" class="lien" data-action="ensemble" hidden>Côte à côte</button>
@@ -42,7 +43,8 @@
 
   <!-- plein écran, à droite : ce que Claude voit et où il en est -->
   <aside id="suivi" aria-label="Suivi">
-    <figure id="vue" hidden><div class="ecran grand"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div></div><figcaption></figcaption></figure>
+    <figure id="chemin" hidden><div class="scene"><canvas></canvas><div class="dit"><p class="titre"></p><p class="fait"></p></div><div class="noms"></div></div><figcaption><b></b><span></span></figcaption></figure>
+    <figure id="vue" hidden><div class="ecran grand"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div><div class="scene" hidden><canvas></canvas><div class="dit"><p class="titre"></p><p class="fait"></p></div></div></div><figcaption><span></span><button type="button" class="lien" data-action="coulisses"></button></figcaption></figure>
     <div id="bobine" class="bobine" hidden></div>
     <section id="avance" class="bulle" hidden>
       <div><h2></h2><div class="corps"></div></div>
@@ -52,7 +54,9 @@
   </aside>
 
   <section id="conversations" class="bulle vue" aria-label="Conversations" hidden>
-    <header><h2>Conversations</h2><span id="conv-aide"></span></header>
+    <header><h2 id="titre-conv">Conversations</h2><span id="conv-aide"></span></header>
+    <nav id="projets" class="projets" aria-label="Projets"></nav>
+    <div id="retenu" hidden><h3>Ce que Claude retient</h3><ul></ul></div>
     <div id="liste-conv"></div>
   </section>
 
@@ -77,6 +81,7 @@
       <div id="liste-voix" role="radiogroup" aria-label="Voix de Claude"></div>
       <div class="reglage" id="reglage-appel"><label for="r-appel"><b>Répondre à « Hey Claude »</b><span>Dis son nom pour l’ouvrir, sans toucher au clavier. Le micro reste ouvert, rien ne quitte ton PC.</span></label><input type="checkbox" class="bascule" id="r-appel"></div>
       <div class="reglage"><label for="r-filmer"><b>Filmer les essais</b><span>Quand Claude teste un jeu, un site ou une appli, tu le vois en direct puis en vidéo dans sa réponse. Tout reste sur ton PC.</span></label><input type="checkbox" class="bascule" id="r-filmer"></div>
+      <div class="reglage"><label for="r-bureau"><b>Travailler sur un autre bureau</b><span>Les jeux, les pages et les applis que Claude ouvre pour ses essais vont sur un bureau à part. Ton écran et ton clavier restent à toi.</span></label><input type="checkbox" class="bascule" id="r-bureau"></div>
       <div class="reglage"><label for="r-icone"><b>Icône à l’écran</b><span>Un petit soleil toujours là, presque invisible. Il s’éclaire quand Claude travaille ou t’attend.</span></label><input type="checkbox" class="bascule" id="r-icone"></div>
       <div class="reglage sous" id="reglage-opacite"><label for="r-opacite"><b>Opacité de l’icône</b></label><input type="range" id="r-opacite" min="5" max="100" step="5" value="10"><output for="r-opacite">10 %</output></div>
       <div class="reglage"><label for="r-taches"><b>Barre des tâches discrète</b><span>Elle passe à 20 % quand Claude est en plein écran.</span></label><input type="checkbox" class="bascule" id="r-taches"></div>
@@ -99,6 +104,8 @@
   <!-- une seule surface : la saisie, ou l'écoute, et les liens dessous -->
   <div id="bas">
     <div id="socle" class="ui">
+      <!-- un fichier arrive au-dessus de la barre -->
+      <div id="poche" role="status"><div><div class="eventail" aria-hidden="true"></div><p><b></b><span></span></p></div></div>
       <form id="barre" autocomplete="off">
         <div id="relais" hidden><span role="status"></span><button type="button" class="lien" hidden>Annuler l’envoi</button></div>
         <div id="pieces"></div>
@@ -128,6 +135,7 @@
       <div id="discret" hidden><i class="place" id="place-discret"></i><p class="mots"></p><small></small></div>
       <footer id="pied"><div>
         <button type="button" class="lien" data-action="conversations">Conversations</button>
+        <button type="button" class="lien" data-action="projets">Projets</button>
         <button type="button" class="lien" data-action="nouvelle">Nouvelle</button>
         <button type="button" class="lien" data-action="cote" title="Ctrl + T" hidden>Ouvrir à côté</button>
         <span class="vide"></span>
@@ -146,10 +154,13 @@
 <div id="orbe" title="Claude"><canvas id="logo" width="200" height="200"></canvas></div>
 
 <script src="sons.js"></script>
+<script src="recit.js"></script>
+<script src="cinema.js"></script>
 <script src="travail.js"></script>
 <script src="film.js"></script>
 <script src="fil.js"></script>
 <script src="fenetres.js"></script>
+<script src="fichiers.js"></script>
 <script src="barre.js"></script>
 <script src="micro.js"></script>
 </body>

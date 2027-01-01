@@ -40,7 +40,7 @@ function lireEntree(w) {
 // ───────── les travaux d'une demande ─────────
 function travail(t, id, nom) {
   let w = t.travaux.find(x => x.id === id)
-  if (!w) { w = { id, nom: nom || '', genre: genreDe(nom || ''), rang: ++ordre, debut: Date.now(), depuis: 0, fin: 0, brut: '', entree: {}, titre: '', sortie: '', images: [] }; t.travaux.push(w) }
+  if (!w) { w = { id, nom: nom || '', genre: genreDe(nom || ''), rang: ++ordre, debut: Date.now(), etape: t.plan.length ? iciPlan(t) : -1, depuis: 0, fin: 0, brut: '', entree: {}, titre: '', sortie: '', images: [] }; t.travaux.push(w) }
   return w
 }
 const enRoute = w => !w.fin && (w.pret || w.derriere)
@@ -139,17 +139,20 @@ function corpsDe(w, vif) {
 }
 
 // ───────── l'écran : une image, ou un travail ─────────
-const ECRAN = '<div class="ecran"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div></div>'
+const ECRAN = '<div class="ecran"><img alt="Ce que Claude regarde" hidden><div class="panneau" hidden><header><b></b><span></span></header><div class="haut-p"></div><div class="flot"></div></div><div class="cine" hidden></div>' + SCENE + '</div>'
 const chrono = (t, mini = 0) => `<time data-depuis="${t}"${mini ? ` data-mini="${mini}"` : ''}></time>`
 const TAILLES = new ResizeObserver(l => { for (const { target: f } of l) { if (f._bas) f.scrollTop = f.scrollHeight; f.classList.toggle('monte', f.scrollTop > 4) } })
 function peindreEcran(boite, chose, vif) {
-  const [img, p, cine] = boite.children, image = chose && chose.src, film = chose && chose.genre === 'film' ? chose : null
-  const change = boite._chose !== chose
-  boite._chose = chose; img.hidden = !image; p.hidden = !chose || !!image || !!film; cine.hidden = !film; boite.classList.toggle('vif', !!vif && !!chose && !image && !chose.fin); boite.classList.toggle('texte-vu', !!chose && !image && !film); boite.classList.toggle('en-film', !!film)
+  const [img, p, cine, scene] = boite.children, image = chose && chose.src, film = chose && chose.genre === 'film' ? chose : null
+  const change = boite._chose !== chose, conte = !!chose && !image && !film && !coulisses && !boite.closest('.detail')
+  boite._chose = chose; img.hidden = !image; p.hidden = !chose || !!image || !!film || conte; scene.hidden = !conte; boite.classList.toggle('en-scene', conte); cine.hidden = !film; boite.classList.toggle('vif', !!vif && !!chose && !image && !chose.fin); boite.classList.toggle('texte-vu', !!chose && !image && !film && !conte); boite.classList.toggle('en-film', !!film)
   poserFilm(cine, film)
   if (!chose || film) return
   if (image) { if (img._src !== image) { img._src = image; img.src = image } img.dataset.capture = chose.fichier || ''; return }
-  lireEntree(chose)
+  if (chose.brut !== undefined) lireEntree(chose)
+  const loin = conte && vif && !boite.closest('#vue') && F.vuDe && F.vuDe.etat === 'cours' && vueDEnsemble(F.vuDe)
+  if (loin) { CINE.montrer(scene, loin, true); return }
+  if (conte) { const fini = !!chose.fin && !chose.derriere; CINE.montrer(scene, { ...recit(chose), fini, depuis: !fini && vif && chose.pret ? chose.depuis || chose.debut : 0 }, !!vif); return }
   const [tete, haut, flot] = p.children, c = corpsDe(chose, vif && !chose.fin), n = compte(chose)
   poser(tete.children[0], typo(echapper(enTete(chose))))
   poser(tete.children[1], (n ? `<em class="plus">+${n.plus}</em>${n.moins ? `<em class="moins">−${n.moins}</em>` : ''}` : '') + (chose.erreur ? '<em class="mal">n’a pas marché</em>' : chose.fin ? (chose.fin - chose.debut > 1500 ? `<time>${duree((chose.fin - chose.debut) / 1000)}</time>` : '') : vif || chose.derriere ? chrono(chose.depuis || chose.debut, 1) : ''))
@@ -187,5 +190,5 @@ const choseDe = (w, geste) => { const g = geste !== undefined && w.gestes && w.g
 
 // ce qu'on garde d'un travail pour le revoir plus tard
 const gardable = v => typeof v === 'string' ? (v.length > 6000 ? v.slice(0, 5000) + '\n…\n' + v.slice(-900) : v) : v
-const garder = w => ({ n: w.nom, g: w.genre, t: w.titre, e: Object.fromEntries(Object.entries(w.entree || {}).map(([c, v]) => [c, gardable(v)])), s: gardable(w.sortie), x: w.erreur ? 1 : 0, d: Math.max(0, (w.fin || Date.now()) - w.debut), p: w.patch, i: w.images.slice(-6).map(c => c.fichier), a: w.sous ? 1 : 0, m: w.gestes && w.gestes.map(g => g.t) })
-const reprendre = (g, captures) => ({ id: '', nom: g.n || '', genre: g.g || 'autre', rang: ++ordre, debut: 0, fin: g.d || 1, pret: true, brut: '', entree: g.e || {}, titre: g.t || '', sortie: g.s || '', erreur: !!g.x, patch: g.p, sous: !!g.a, gestes: (g.m || []).map(t => ({ t, rang: Infinity })), images: captures.filter(c => (g.i || []).includes(c.fichier)) })
+const garder = w => ({ n: w.nom, g: w.genre, t: w.titre, e: Object.fromEntries(Object.entries(w.entree || {}).map(([c, v]) => [c, gardable(v)])), s: gardable(w.sortie), x: w.erreur ? 1 : 0, d: Math.max(0, (w.fin || Date.now()) - w.debut), p: w.patch, i: w.images.slice(-6).map(c => c.fichier), a: w.sous ? 1 : 0, m: w.gestes && w.gestes.map(g => g.t), k: w.etape })
+const reprendre = (g, captures) => ({ id: '', nom: g.n || '', genre: g.g || 'autre', rang: ++ordre, debut: 0, etape: g.k ?? -1, fin: g.d || 1, pret: true, brut: '', entree: g.e || {}, titre: g.t || '', sortie: g.s || '', erreur: !!g.x, patch: g.p, sous: !!g.a, gestes: (g.m || []).map(t => ({ t, rang: Infinity })), images: captures.filter(c => (g.i || []).includes(c.fichier)) })

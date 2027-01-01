@@ -24,7 +24,7 @@ function carteFichier(chemin, etiquette) {
   const nom = c.split(/[\\/]/).filter(Boolean).pop() || c, dossier = c.slice(0, c.length - nom.length).replace(/[\\/]$/, '')
   return `<button type="button" class="fichier" data-fichier="${echapper(c)}" title="Afficher dans l’Explorateur"><b>${echapper(nom)}</b><small>${echapper(dossier)}</small>${etiquette ? `<i>${etiquette}</i>` : ''}</button>`
 }
-const propre = t => String(t || '').replace(/\[\[(?:plan|fait|filme)\s*:[^\]]*\]\]\n?/g, '').replace(/\[\[[^\]]*$/, '').trim()
+const propre = t => String(t || '').replace(/\[\[(?:plan|fait|filme|ouvre)\s*:[^\]]*\]\]\n?/g, '').replace(/\[\[[^\]]*$/, '').trim()
 // où s'arrêtent les premières phrases d'un long paragraphe (170 caractères au plus, jamais au milieu d'un gras ou d'un lien)
 function debutPhare(t) {
   let fin = 0
@@ -99,7 +99,7 @@ const nomEtape = s => {
   let x = propre(s.t).split(/\n/)[0].replace(/\*\*|`/g, '').replace(/\s*:$/, '')
   // « Mini, tu t'en occupes ? » s'adresse à elle : l'étape dit qui fait quoi
   if (aMini(s)) x = x.replace(/^[^.?!]*\bmini\b[^.?!]*[.?!]+\s*/i, '') || MINI
-  return x || s.actions[0] || ''
+  return x || (s.actions[0] === MINI ? MINI : enClair(s.actions[0])) || ''
 }
 const dernierGeste = s => s && s.gestes && s.gestes[s.gestes.length - 1] || ''
 // le dernier texte est la réponse, pas une étape
@@ -143,7 +143,7 @@ function filEtapes(t, { tout = false, soleil = false, court = false } = {}) {
   if (!vus.length) { const g = court && cours && l.length && l[0].gestes; return g && g.length > 1 ? `<ul class="gestes">${g.slice(-6, -1).map(x => `<li>${typo(echapper(x))}</li>`).join('')}</ul>` : '' }
   return `<ol class="fil-etapes">${vus.map((s, i) => {
     const e = s !== l[l.length - 1] ? 'fait' : cours ? 'en-cours' : t.etat === 'erreur' ? 'rate' : 'fait', brut = nomEtape(s), nom = brut === MINI && e === 'fait' ? 'Fait par Mini' : brut, g = s.gestes || []
-    const d = (tout || e === 'en-cours') && (propre(s.t) || g.length) ? s.actions.filter(x => x !== MINI && x !== brut).slice(tout ? 0 : -1) : []
+    const d = (tout || e === 'en-cours') && (propre(s.t) || g.length) ? clairs(s.actions.filter(x => x !== MINI)).filter(x => x !== brut).slice(tout ? 0 : -1) : []
     // les gestes de Mini : les trois derniers pendant qu'elle travaille, puis repliés
     const gestes = !g.length ? '' : e === 'en-cours' ? `<ul class="gestes">${g.slice(court ? -1 : -3).map(x => `<li>${typo(echapper(x))}</li>`).join('')}</ul>`
       : court ? '' : `<details class="gestes"><summary>${g.length > 1 ? `Voir les ${g.length} gestes` : 'Voir son geste'}</summary><ul>${g.map(x => `<li>${typo(echapper(x))}</li>`).join('')}</ul></details>`
@@ -182,7 +182,7 @@ function construire(t) {
 function voirEtapes(t) {
   if (plein() && !enCotes()) { choisi = choisi === t || t === courant() ? null : t; vueChoisie = null; dessinerSuivi(); return }
   const d = t.x.detail; d.hidden = !d.hidden
-  if (!d.hidden) d.innerHTML = filEtapes(t, { tout: true }) + (faits(t).length || t.films.length ? `<div class="journal">${journal(t)}</div>` : '') + (t.pensee.trim() ? `<div class="pensee">${echapper(t.pensee.trim())}</div>` : '')
+  if (!d.hidden) d.innerHTML = filEtapes(t, { tout: true }) + (faits(t).length || t.films.length ? `<div class="journal">${coulisses ? journal(t) : histoire(t)}</div>` : '') + (t.pensee.trim() ? `<div class="pensee">${echapper(t.pensee.trim())}</div>` : '')
   const b = t.x.fin.querySelector('[data-etapes]'); if (b) b.textContent = d.hidden ? 'Voir les étapes' : 'Cacher les étapes'
   suivreBas(true)
 }
@@ -198,9 +198,9 @@ function deplier(ligne, t) {
 function ligneAction(t) {
   if (F.statut) return [F.statut, 0]
   const s = seg(t), g = dernierGeste(s), w = [...t.travaux].reverse().find(w => !w.fin && !w.derriere && !w.sous && w.genre !== 'pensee')
-  if (w) return [g && w.genre === 'ecran' ? g : titreDe(w), w.depuis || w.debut]
+  if (w) return [g && w.genre === 'ecran' ? g : dire(w), w.depuis || w.debut]
   if (F.pense) return ['Je réfléchis', F.pense]
-  return [g || (s && s.actions[s.actions.length - 1]) || '', 0]
+  return [g || (s && enClair(s.actions[s.actions.length - 1])) || '', 0]
 }
 // ce que l'écran montre : ce que tu as choisi, sinon le direct
 const choses = t => [...t.travaux.filter(w => w.genre !== 'ecran'), ...t.captures, ...t.films].sort((a, b) => a.rang - b.rang)
@@ -222,7 +222,7 @@ function dessinerTour(t) {
   if (!t.el) construire(t)
   const x = t.x, cours = t.etat === 'cours', dernier = t === courant()
   t.el.classList.toggle('cours', cours); t.el.classList.toggle('dernier', dernier)
-  poser(x.moi, (t.mobile ? '<small>Depuis ton téléphone</small>' : '') + [t.q, ...t.ajouts].map((q, i) => `<p class="mots${i ? '' : ' long'}">${typo(echapper(q))}</p>`).join(''))
+  poser(x.moi, (t.mobile ? '<small>Depuis ton téléphone</small>' : '') + joints(t.joints) + [t.q, ...t.ajouts].map((q, i) => `<p class="mots${i ? '' : ' long'}">${typo(echapper(q))}</p>`).join('')); garnir(x.moi)
   if (selectionDans(x.texte)) { t.apres = true; return }
   const s = seg(t), q = question(t)
   const dire = q ? q.reste : t.etat === 'erreur' && s && s.actions.length ? '' : reponse(t)
@@ -243,11 +243,12 @@ function dessinerTour(t) {
     : q ? `<p>${q.avant ? enLigne(q.avant) + ' ' : ''}<b>${enLigne(q.q)}</b></p>${q.simple ? '<div class="choix"><button type="button" class="noir" data-dire="Oui, vas-y">Oui, vas-y</button><button type="button" class="contour" data-dire="Non">Non</button></div>' : ''}` : '')
   x.attend.hidden = !x.attend._h
   x.attend.classList.toggle('seul', x.texte.parentElement.hidden)
-  poser(x.fichiers, t.fichiers.map(f => carteFichier(f.chemin, f.cree ? 'créé' : 'modifié')).join(''))
+  poser(x.fichiers, cartes(t.fichiers))
   x.fichiers.hidden = cours || !t.fichiers.length
   const b = cours ? '' : bilan(t)
   const modele = ['haiku', 'sonnet', 'opus'].includes(t.modele) ? t.modele[0].toUpperCase() + t.modele.slice(1) : ''
   poser(x.fin, cours ? '' : (t.etat === 'arrete' ? `<span class="lien">${t.echap ? 'Annulé avec Échap' : 'Arrêté'}</span>` : '') + (b ? `<button type="button" class="lien" data-etapes>Voir les étapes</button>${t.duree ? `<span class="temps">${duree(t.duree)}</span>` : ''}` : '') + (dire && t.etat !== 'erreur' ? '<button type="button" class="lien" data-copier>Copier</button>' : '')
+    + (t.projet ? '<span class="modele" title="Claude a rangé cette conversation dans ce projet">Projet ' + echapper(t.projet) + '</span>' : '')
     + (modele && dire && t.etat !== 'erreur' ? '<span class="modele" title="Modèle demandé par Hey Claude">' + modele + '</span>' : ''))
   x.fin.hidden = !x.fin._h
 }
@@ -276,11 +277,16 @@ function suivi() {
   corps.classList.toggle('soleil-droite', !!t && t.etat === 'cours' && plein() && !cotes)
   voirDirect()
   if (!t || cotes || !plein()) return
+  peindreChemin(t)
   const vus = choses(t).length ? t : [...tours.slice(0, tours.indexOf(t))].reverse().find(x => choses(x).length) || t
-  const cours = t.etat === 'cours', c = laChose(vus), film = c && c.genre === 'film', vif = c && !film && ((cours && !vueChoisie && vus === t) || (!c.src && enRoute(c)))
+  const cours = t.etat === 'cours'; let c = laChose(vus)
+  // fini, et rien à voir en image : la dernière scène dit ce qui a été fait
+  if (c && !cours && !vueChoisie && !coulisses && !c.src && c.genre !== 'film' && vus.etat !== 'cours' && !enRoute(c)) c = vus.scenefin || (vus.scenefin = { genre: 'fin', t: vus, fin: 1, entree: {}, images: [] })
+  const film = c && c.genre === 'film', vif = c && !film && ((cours && !vueChoisie && vus === t) || (!c.src && enRoute(c)))
   $('#vue').hidden = !c; peindreEcran($('#vue .ecran'), c, vif)
   $('#vue figcaption').hidden = film
-  if (c) $('#vue figcaption').textContent = vus !== t ? 'À la demande d’avant' : cours && !vueChoisie ? (c.src ? 'Ce que Claude voit' : 'Ce que Claude fait') : cours ? 'Un peu plus tôt' : c.src ? 'Ce que Claude a vu' : 'Ce que Claude a fait'
+  const bouton = $('#vue [data-action=coulisses]'); bouton.hidden = !c || !!c.src; bouton.textContent = coulisses ? 'Revenir à la vue simple' : 'Voir les coulisses'
+  if (c) $('#vue figcaption span').textContent = vus !== t ? 'À la demande d’avant' : cours && !vueChoisie ? (c.src ? 'Ce que Claude voit' : 'Ce que Claude fait') : cours ? 'Un peu plus tôt' : c.src ? 'Ce que Claude a vu' : 'Ce que Claude a fait'
   // Mini a pris plusieurs images pendant un même travail : on peut toutes les revoir
   const images = film && c.fin ? filmsVus(vus) : c && c.src && (!cours || vueChoisie) ? (c.w ? c.w.images : vus.captures) : []
   $('#bobine').hidden = images.length < 2
@@ -295,16 +301,23 @@ function suivi() {
     }
     const la = $('#bobine .la'); if (la) la.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
-  const h = filEtapes(t, { tout: !cours, soleil: cours }), l = journal(t, vus === t ? c : null), boite = $('#avance .journal'), bas = boite.scrollHeight - boite.scrollTop - boite.clientHeight < 50
+  const h = filEtapes(t, { tout: !cours, soleil: cours }), l = (coulisses ? journal : histoire)(t, vus === t ? c : null), boite = $('#avance .journal'), bas = boite.scrollHeight - boite.scrollTop - boite.clientHeight < 50
   $('#avance').hidden = !h && !l; $('#avance').classList.toggle('sans-schema', !h); $('#avance').classList.toggle('sans-journal', !l)
   $('#avance h2').textContent = cours ? reste(t) : bilan(t)
   poser($('#avance .corps'), h + (!cours && t.pensee.trim() && !t.travaux.some(w => w.genre === 'pensee') ? `<details><summary class="lien">Voir son raisonnement</summary><div class="pensee">${echapper(t.pensee.trim())}</div></details>` : ''))
-  $('#avance .titre-journal span').textContent = cours ? 'Tout ce que je fais' : 'Tout ce que j’ai fait'
+  $('#avance .titre-journal span').textContent = cours ? 'Depuis le début' : 'Ce que j’ai fait'
   $('#avance [data-action=direct]').hidden = !vueChoisie || !cours
   boite._t = t; poser(boite, l); if (bas && !vueChoisie) boite.scrollTop = boite.scrollHeight
   $('#faits').hidden = cours || !t.fichiers.length
-  poser($('#faits .fichiers'), t.fichiers.map(f => carteFichier(f.chemin, f.cree ? 'créé' : 'modifié')).join(''))
+  poser($('#faits .fichiers'), cartes(t.fichiers))
 }
+// toute la demande d'un coup d'œil, au-dessus de la scène du moment
+function peindreChemin(t) {
+  const v = voyage(t), b = $('#chemin'); b.hidden = !v || v.st.filter(h => h.etat).length < 2; if (b.hidden) return
+  b._v = v; b._t = t; CINE.montrer(b.firstElementChild, v, t.etat === 'cours')
+  const n = tours.indexOf(t); poser(b.querySelector('figcaption b'), typo(echapper(t.projet || F.projet || 'Toute la demande'))); poser(b.querySelector('figcaption span'), (n ? `Demande ${n + 1} de la conversation, ` : '') + echapper(n ? v.fait.toLowerCase() : v.fait))
+}
+$('#chemin').addEventListener('click', e => { const x = e.target.closest('[data-halte]'), b = e.currentTarget, h = x && b._v.st[x.dataset.halte]; if (!h || !h.voir) return; vueChoisie = vueChoisie === h.voir ? null : h.voir; if (b._t !== courant()) choisi = b._t; dessinerSuivi() })
 $('#avance .journal').addEventListener('click', e => {
   const b = e.target.closest('[data-travail]'), t = e.currentTarget._t; if (!b || !t) return
   const w = [...t.travaux, ...t.films].find(x => x.rang === Number(b.dataset.travail)); if (!w) return

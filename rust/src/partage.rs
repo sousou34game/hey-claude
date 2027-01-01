@@ -47,7 +47,16 @@ fn fusionner(sources: Vec<(String, Value)>) -> Value {
     let mut demandes = Vec::new();
     let mut vues = HashSet::new();
     let mut cles = HashSet::new();
+    let mut projets: Vec<Value> = Vec::new();
+    let mut vus_projets = HashSet::new();
     for (profil, mut h) in sources {
+        for p in h["projets"].as_array().cloned().unwrap_or_default() {
+            if let Some(id) = p["id"].as_str() {
+                if vus_projets.insert(id.to_owned()) {
+                    projets.push(p);
+                }
+            }
+        }
         for mut c in h["conversations"].as_array_mut().unwrap().drain(..) {
             let cle = c["cle"].as_str().unwrap().to_owned();
             if !c["reprise"].is_string() {
@@ -75,7 +84,7 @@ fn fusionner(sources: Vec<(String, Value)>) -> Value {
         }
     }
     fils.sort_by_key(|c| std::cmp::Reverse(c["maj"].as_u64().unwrap_or_default()));
-    json!({"commun":true,"conversations":fils,"demandes":demandes})
+    json!({"commun":true,"conversations":fils,"demandes":demandes,"projets":projets})
 }
 
 pub fn reunir(courant: &Value) -> io::Result<Value> {
@@ -194,5 +203,21 @@ mod tests {
         assert!(r.contains("question 14") && r.contains("dernière réponse"));
         assert!(!r.contains("privé") && !r.contains("omis") && r.chars().count() < 10500);
         assert!(rappel(&h, "absent").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_projets {
+    use super::fusionner;
+    use serde_json::json;
+
+    #[test]
+    fn projets_gardes_sans_doublon_et_conversations_rangees() {
+        let a = json!({"projets":[{"id":"p1","nom":"Site","notes":"Bleu"}],"conversations":[{"cle":"x","maj":2,"projet":"p1","echanges":[]}],"demandes":[]});
+        let b = json!({"projets":[{"id":"p1","nom":"Site","notes":"Bleu"},{"id":"p2","nom":"Jeu","notes":""}],"conversations":[{"cle":"y","maj":1,"projet":null,"echanges":[]}],"demandes":[]});
+        let h = fusionner(vec![("a".into(), a), ("b".into(), b)]);
+        assert_eq!(h["projets"].as_array().unwrap().len(), 2);
+        assert_eq!(h["conversations"][0]["projet"], "p1");
+        assert!(h["conversations"][1]["projet"].is_null());
     }
 }

@@ -10,7 +10,7 @@ use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWM_CLOAKED_SHELL, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
@@ -103,7 +103,7 @@ unsafe extern "system" fn une(h: HWND, l: LPARAM) -> BOOL {
         let mut cache = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cache as *mut _ as _, 4);
         let mut r = RECT::default();
-        if !IsWindowVisible(h).as_bool() || style & WS_EX_TOOLWINDOW.0 != 0 || cache != 0 || GetWindowRect(h, &mut r).is_err() {
+        if !IsWindowVisible(h).as_bool() || style & WS_EX_TOOLWINDOW.0 != 0 || (cache != 0 && !(cache == DWM_CLOAKED_SHELL && super::bureau::chez_nous(h.0 as isize))) || GetWindowRect(h, &mut r).is_err() {
             return true.into();
         }
         let (la, ha) = ((r.right - r.left) as i64, (r.bottom - r.top) as i64);
